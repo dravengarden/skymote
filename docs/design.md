@@ -166,7 +166,7 @@ Every method may be repeated safely. The provider package does not import Pi.
 
 ### 5.1 The runner
 
-A small Rust program on the machine that listens only on loopback. `cloudflared` connects it to Cloudflare with
+A small Rust program on the machine. systemd listens on loopback for it, so it has no network of its own. `cloudflared` connects it to Cloudflare with
 outgoing connections; no port is opened. A session opens one WebSocket to it, with an identity token.
 
 | Message | Meaning |
@@ -219,9 +219,9 @@ whole machine. It also needs a file system quota, and would show the host's `/ni
 | Guest | Commands run as an ordinary user, in a cgroup with limits. This keeps the sandbox usable; it is not the border |
 | Virtual machine | **The border.** Own kernel, two disks and a socket to the runner. No network device, no console, no nested virtualization |
 | Firecracker's seccomp filter | The program that runs the machine can use only a few system calls |
-| Landlock | That program can open only its own disk, its own directory and `/dev/kvm`. No TCP, no signals to others |
-| Landlock, runner | The runner accepts connections but cannot open one, so other services on loopback are out of its reach too |
-| systemd | Own user, no capabilities, none of the host's files, no network except loopback, limits for all sandboxes together |
+| Landlock | That program can write only to its own disk, make sockets only in its own directory and open `/dev/kvm`. No TCP, no signals to others |
+| Extra seccomp filter | That program can make no network socket and connect to nothing, not even to the socket of another sandbox, whose name it cannot guess either. For `cloudflared` it leaves only plain TCP: Landlock's rules for ports know neither UDP nor MPTCP |
+| systemd | Own user, no capabilities, none of the host's files, no network, limits for all sandboxes together |
 
 If a layer cannot be applied, the machine does not start. The runner treats every answer from a guest as hostile: sizes and
 times are limited, and a guest that does not follow the protocol is ended. The runner never mounts a sandbox's disk.
@@ -402,7 +402,7 @@ user gets a warning, at 1 GB the session accepts no new prompt. The hard limit o
 |---|---|---|
 | 0. Feasibility | Throwaway tests on Cloudflare | Done, see [the results](stage-0.md) |
 | 1. Harness | Done, see [the results](stage-1.md). Pi, one tool, prompt, skills, quotas, directory, cleanup, an in-memory provider | An agent finishes a task with a skill; each quota in section 4 that needs no real sandbox stops a hostile script while the session still answers; a crash at each step of deletion leaves nothing behind; no statement of ours scans a full table |
-| 2. Sandboxes | Runner on Hawk, checked path, pool, `sandbox_install_skill` | A script runs tests in 5 sandboxes at once; a restart of the session keeps a command and its result; killing the runner or cutting the network leaves no process; a request with a wrong or missing token is refused; reads outside the listed paths, the local network and a memory overrun fail; a separate security review |
+| 2. Sandboxes | Built, not yet active, see [the results so far](stage-2.md). Runner on Hawk, checked path, pool, `sandbox_install_skill` | A script runs tests in 5 sandboxes at once; a restart of the session keeps a command and its result; killing the runner or cutting the network leaves no process; a request with a wrong or missing token is refused; reads outside the listed paths, the local network and a memory overrun fail; a separate security review |
 | 3. As needed | More machines, E2B, approval, ACP, Cardea sign-in | A new provider needs no change elsewhere |
 
 ## 13. Risks

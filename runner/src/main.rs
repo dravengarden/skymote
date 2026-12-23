@@ -8,7 +8,7 @@ mod vm;
 
 use axum::{Router, extract::{State, WebSocketUpgrade}, http::{HeaderMap, StatusCode, header::AUTHORIZATION}, response::{IntoResponse, Response}, routing::any};
 use machine::Machine;
-use std::sync::Arc;
+use std::{os::fd::FromRawFd, sync::Arc};
 use tokio::sync::Semaphore;
 
 const CONNECTIONS: usize = 32;
@@ -30,14 +30,24 @@ async fn connect(State(app): State<Arc<App>>, headers: HeaderMap, upgrade: Resul
     })
 }
 
+/// systemd opens the port and hands it over, so the runner and its virtual machines need no network at all.
+fn inherited_listener() -> Result<tokio::net::TcpListener, Box<dyn std::error::Error>> {
+    if std::env::var("LISTEN_PID").ok() != Some(std::process::id().to_string()) || std::env::var("LISTEN_FDS").as_deref() != Ok("1") { return Err("systemd must hand over one socket".into()); }
+    let listener = std::net::TcpListener::from(unsafe { std::os::fd::OwnedFd::from_raw_fd(3) });
+    // No program started from here may have it.
+    if unsafe { libc::fcntl(3, libc::F_SETFD, libc::FD_CLOEXEC) } != 0 { return Err(std::io::Error::last_os_error().into()); }
+    listener.set_nonblocking(true)?;
+    if !listener.local_addr()?.ip().is_loopback() { return Err("the socket must be on a loopback address".into()); }
+    Ok(tokio::net::TcpListener::from_std(listener)?)
+}
+
 async fn serve(file: &str) -> Result<(), Box<dyn std::error::Error>> {
     let config: config::Config = toml::from_str(&std::fs::read_to_string(file)?)?;
-    if !config.listen.ip().is_loopback() { return Err("`listen` must be a loopback address".into()); }
-    let (listen, rules, machine) = (config.listen, config.token.clone(), Machine::new(config)?);
+    let listener = inherited_listener()?;
+    let (rules, machine) = (config.token.clone(), Machine::new(config)?);
     tokio::spawn(machine.clone().sweep());
     let app = Router::new().fallback(any(connect)).with_state(Arc::new(App { rules, machine, places: Arc::new(Semaphore::new(CONNECTIONS)) }));
-    let listener = tokio::net::TcpListener::bind(listen).await?;
-    eprintln!("listening on {listen}");
+    eprintln!("listening on {}", listener.local_addr()?);
     // On a stop signal systemd ends every virtual machine with this program.
     axum::serve(listener, app).await?;
     Ok(())

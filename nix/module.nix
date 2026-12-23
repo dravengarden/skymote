@@ -8,7 +8,6 @@ let
   packages = import ./packages.nix pkgs;
   runner = lib.getExe packages.runner;
   settings = (pkgs.formats.toml { }).generate "runner.toml" {
-    listen = "127.0.0.1:${toString cfg.port}";
     state_dir = "/var/lib/skymote-runner";
     run_dir = "/run/skymote-runner";
     token = { keys_file = "/run/skymote-keys/keys.json"; inherit (cfg.token) issuer audience subject; };
@@ -59,12 +58,14 @@ in {
     firecracker = mkOption { type = types.str; default = lib.getExe' pkgs.firecracker "firecracker"; defaultText = "firecracker"; internal = true; description = "Replaced only by tests."; };
     tunnel = {
       enable = mkEnableOption "the connection to Cloudflare" // { default = true; };
-      tokenFile = mkOption { type = types.path; description = "File with the token of the tunnel, readable by root."; };
+      tokenFile = mkOption { type = types.strMatching "/.*"; description = "File with the token of the tunnel, readable by root. A string, because Nix copies a path into its store, which everybody can read."; };
       edge = mkOption { type = types.listOf types.str; default = [ "198.41.192.167:7844" "198.41.200.13:7844" "198.41.192.67:7844" "198.41.200.193:7844" "198.41.192.57:7844" "198.41.200.33:7844" "198.41.192.107:7844" "198.41.200.233:7844" ]; description = "Fixed addresses of Cloudflare, so that no name lookup is needed."; };
     };
   };
 
   config = lib.mkIf cfg.enable {
+    assertions = [{ assertion = !(cfg.tunnel.enable && lib.hasPrefix builtins.storeDir cfg.tunnel.tokenFile); message = "services.skymote-runner.tunnel.tokenFile must not be in the Nix store"; }];
+
     users.users.skymote-runner = { isSystemUser = true; group = "skymote-runner"; extraGroups = [ "kvm" ]; };
     users.groups.skymote-runner = { };
     users.users.skymote-tunnel = { isSystemUser = true; group = "skymote-tunnel"; };
@@ -72,11 +73,15 @@ in {
 
     systemd.slices.skymote.sliceConfig = { MemoryMax = cfg.memoryMax; MemorySwapMax = 0; CPUQuota = cfg.cpuQuota; CPUWeight = 20; IOWeight = 20; TasksMax = 512; };
 
+    # Opened by systemd, so that the runner needs no network.
+    systemd.sockets.skymote-runner = { wantedBy = [ "sockets.target" ]; socketConfig.ListenStream = "127.0.0.1:${toString cfg.port}"; };
+
     systemd.services.skymote-runner = {
       description = "skymote sandboxes";
       wantedBy = [ "multi-user.target" ];
+      requires = [ "skymote-runner.socket" ];
       wants = [ "skymote-keys.service" ];
-      after = [ "skymote-keys.service" ];
+      after = [ "skymote-runner.socket" "skymote-keys.service" ];
       confinement = { enable = true; mode = "full-apivfs"; binSh = null; };
       serviceConfig = hardened // {
         ExecStart = "${runner} serve ${settings}";
@@ -93,10 +98,10 @@ in {
         DevicePolicy = "closed";
         DeviceAllow = [ "/dev/kvm rw" ];
         PrivateUsers = false; # the group kvm would be lost
-        RestrictAddressFamilies = [ "AF_UNIX" "AF_INET" ];
-        IPAddressAllow = [ "127.0.0.1" ];
-        SocketBindDeny = "any";
-        SocketBindAllow = "ipv4:tcp:${toString cfg.port}";
+        PrivateNetwork = true;
+        RestrictAddressFamilies = [ "AF_UNIX" ];
+        IPAddressAllow = [ "127.0.0.1" ]; # for the socket from systemd
+        LimitNOFILE = 8192;
         SystemCallFilter = [ "@system-service" "@sandbox" "~@privileged" "setrlimit" "prlimit64" ];
         OOMScoreAdjust = 800;
         OOMPolicy = "continue";
@@ -115,7 +120,7 @@ in {
       path = [ pkgs.curl pkgs.jq ];
       script = ''
         curl --fail --silent --show-error --proto =https --max-time 20 --max-filesize 65536 --output "$RUNTIME_DIRECTORY/new" ${lib.escapeShellArg "${cfg.token.issuer}/.well-known/jwks.json"}
-        jq -e '.keys | length > 0' "$RUNTIME_DIRECTORY/new" > /dev/null
+        jq -e '.keys | type == "array" and length > 0' "$RUNTIME_DIRECTORY/new" > /dev/null
         chmod 0644 "$RUNTIME_DIRECTORY/new"
         mv "$RUNTIME_DIRECTORY/new" "$RUNTIME_DIRECTORY/keys.json"
       '';
@@ -141,7 +146,7 @@ in {
         # Whoever controls the Cloudflare account decides where the tunnel leads. Here it can lead only to the runner:
         # addresses are limited by systemd, ports by Landlock.
         ExecStart = lib.concatStringsSep " " ([
-          "${runner} confine --ro /nix/store --ro \${CREDENTIALS_DIRECTORY}/token --ro /proc --ro /dev/urandom --rw /dev/null"
+          "${runner} confine --network tcp --ro /nix/store --ro \${CREDENTIALS_DIRECTORY}/token --ro /proc --ro /dev/urandom --rw /dev/null"
           "--connect 7844 --connect ${toString cfg.port} --bind ${toString (cfg.port + 1)} --"
           "${lib.getExe pkgs.cloudflared} tunnel --no-autoupdate --protocol http2 --edge-ip-version 4 --management-diagnostics=false --metrics 127.0.0.1:${toString (cfg.port + 1)}"
         ] ++ map (e: "--edge ${e}") cfg.tunnel.edge ++ [ "run --token-file \${CREDENTIALS_DIRECTORY}/token" ]);
@@ -152,6 +157,8 @@ in {
         PrivateDevices = true;
         RestrictAddressFamilies = [ "AF_UNIX" "AF_INET" ];
         IPAddressAllow = [ "127.0.0.1" "198.41.192.0/24" "198.41.200.0/24" ];
+        SocketBindDeny = "any";
+        SocketBindAllow = "ipv4:tcp:${toString (cfg.port + 1)}";
         SystemCallFilter = [ "@system-service" "@sandbox" "~@privileged" ];
         MemoryMax = "512M";
         Restart = "always";

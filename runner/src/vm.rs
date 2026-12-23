@@ -6,8 +6,9 @@ use std::{path::{Path, PathBuf}, process::Stdio, time::Duration};
 use tokio::{io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader}, net::UnixStream, process::{Child, Command}, time::{Instant, sleep, timeout}};
 
 const BOOT: Duration = Duration::from_secs(20);
-/// The guest never needs more than this for one part of an answer.
-const LARGEST_PART: usize = 300 * 1024;
+/// More than this the guest never sends: a file, or one stream of a command's output.
+pub const LARGEST_FILE: usize = 256 * 1024;
+pub const LARGEST_OUTPUT: usize = 66 * 1024;
 
 pub struct Vm { child: Child, dir: PathBuf }
 
@@ -44,7 +45,7 @@ impl Vm {
         std::fs::write(dir.join("cpu.json"), json!({ "cpuid_modifiers": [{ "leaf": "0x1", "subleaf": "0x0", "flags": 0, "modifiers": [{ "register": "ecx", "bitmap": "0bxxxxxxxxxxxxxxxxxxxxxxxxxx0xxxxx" }] }] }).to_string())?;
         std::fs::write(dir.join("vm.json"), settings.to_string())?;
         let mut command = Command::new(std::env::current_exe()?);
-        command.arg("confine").args(["--device", "/dev/kvm", "--ro", "/nix/store", "--rw"]).arg(&dir).arg("--rw").arg(&disk);
+        command.arg("confine").args(["--device", "/dev/kvm", "--ro", "/nix/store", "--sockets"]).arg(&dir).arg("--rw").arg(&disk).args(["--network", "none"]);
         command.arg("--fsize").arg((limits.disk_mib * 1024 * 1024).to_string());
         command.arg("--").arg(&config.image.firecracker).args(["--no-api", "--id", name, "--config-file"]).arg(dir.join("vm.json"));
         // Its log goes to the journal, which limits the rate; the guest has no console.
@@ -58,7 +59,7 @@ impl Vm {
     /// End the machine. Only after this may its disk be used again.
     pub async fn end(mut self, gently: bool) {
         if gently && self.alive() {
-            let _ = timeout(Duration::from_secs(2), async { let _ = ask(&self.socket(), &json!({ "do": "shutdown" }), &[]).await; self.child.wait().await }).await;
+            let _ = timeout(Duration::from_secs(2), async { let _ = ask(&self.socket(), &json!({ "do": "shutdown" }), &[], 0).await; self.child.wait().await }).await;
         }
         let _ = self.child.kill().await; // also waits
         let _ = std::fs::remove_dir_all(&self.dir);
@@ -90,16 +91,47 @@ async fn line(stream: &mut BufReader<UnixStream>, longest: u64) -> std::io::Resu
 }
 
 /// One request to the program inside. Dropping the future closes the connection, which stops a command.
-pub async fn ask(socket: &Path, request: &serde_json::Value, data: &[u8]) -> std::io::Result<Reply> {
+pub async fn ask(socket: &Path, request: &serde_json::Value, data: &[u8], largest: usize) -> std::io::Result<Reply> {
     let mut stream = connect(socket).await?;
     stream.write_all(format!("{request}\n").as_bytes()).await?;
     stream.write_all(data).await?;
     let mut reply: Reply = serde_json::from_str(&line(&mut stream, 64 * 1024).await?)?;
-    if reply.parts.len() > 2 || reply.parts.iter().any(|&n| n > LARGEST_PART) { return Err(std::io::Error::other("the sandbox sent too much")); }
+    if reply.parts.len() > 2 || reply.parts.iter().any(|&n| n > largest) { return Err(std::io::Error::other("the sandbox sent too much")); }
     for size in std::mem::take(&mut reply.parts) {
         let mut part = vec![0; size];
         stream.read_exact(&mut part).await?;
         reply.data.push(part);
     }
     Ok(reply)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// What `ask` makes of a guest that sends this.
+    async fn answered(sent: Vec<u8>) -> std::io::Result<Reply> {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let path = std::env::temp_dir().join(format!("skymote-guest-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let guest = tokio::spawn(async move {
+            let mut stream = BufReader::new(listener.accept().await.unwrap().0);
+            line(&mut stream, 64).await.unwrap();
+            stream.write_all(b"OK 1\n").await.unwrap();
+            line(&mut stream, 64).await.unwrap();
+            let _ = stream.write_all(&sent).await;
+        });
+        let reply = timeout(Duration::from_secs(10), ask(&path, &json!({}), &[], 100)).await.expect("it must not wait");
+        guest.abort();
+        std::fs::remove_file(path).unwrap();
+        reply
+    }
+    #[tokio::test]
+    async fn a_hostile_guest_gets_an_error() {
+        assert_eq!(answered(b"{\"parts\":[2,1]}\nabc".to_vec()).await.unwrap().data, [b"ab".to_vec(), b"c".to_vec()]);
+        for bad in ["", "{", "{}", "[]\n", "{\"parts\":[101]}\n", "{\"parts\":[1,1,1]}\nabc", "{\"parts\":[-1]}\n", "{\"parts\":[18446744073709551615]}\n", "{\"parts\":[9]}\nshort"] {
+            assert!(answered(bad.into()).await.is_err(), "{bad}");
+        }
+        assert!(answered(vec![b' '; 10_000_000]).await.is_err());
+        assert!(answered([vec![0xff; 9], b"\n".to_vec()].concat()).await.is_err());
+    }
 }

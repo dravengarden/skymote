@@ -7,6 +7,12 @@ def connect(host, port):
     s = socket.create_connection((host, port), 3); s.close(); return "connected"
 def udp(host):
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(3); s.sendto(b"x", (host, 5353)); return "sent"
+def udp_bind():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("127.0.0.1", 5556)); return "bound"
+def mptcp(): # Landlock knows the ports of plain TCP only
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM, 262); s.settimeout(3); s.connect(("127.0.0.1", 22)); return "connected"
+def peer(path): # like the socket of another sandbox, once its name is known
+    s = socket.socket(socket.AF_UNIX); s.bind(path); s.listen(); return unix(path)
 def unix(path):
     s = socket.socket(socket.AF_UNIX); s.connect(path); return "connected"
 import time
@@ -22,11 +28,18 @@ out = {
     "udp": attempt(lambda: udp("192.168.1.2")), "dbus": attempt(lambda: unix("/run/dbus/system_bus_socket")), "abstract": attempt(lambda: unix("\0probe")), "bind": attempt(lambda: socket.create_server(("127.0.0.1", 5555)) and "bound"),
     "shadow": attempt(lambda: open("/etc/shadow").read()), "home": attempt(lambda: os.listdir("/home")), "boxes": attempt(lambda: os.listdir(boxes)), "state": attempt(lambda: open("/var/lib/skymote-runner/x", "w")), "keys": attempt(lambda: open("/run/skymote-keys/keys.json").read()),
     "system": attempt(lambda: os.listdir("/run/current-system")), "signal": attempt(lambda: os.kill(parent, 0) or "sent"), "memory": attempt(lambda: open(f"/proc/{parent}/mem", "rb")), "environ": attempt(lambda: open(f"/proc/{parent}/environ", "rb").read()),
-    "namespace": attempt(lambda: os.unshare(os.CLONE_NEWUSER) or "made"), "vda": attempt(lambda: open("/dev/vda", "rb")), "uid0": attempt(lambda: os.setuid(0) or "root"), "tmp": attempt(lambda: open("/tmp/x", "w")),
+    "vda": attempt(lambda: open("/dev/vda", "rb")), "uid0": attempt(lambda: os.setuid(0) or "root"), "tmp": attempt(lambda: open("/tmp/x", "w")),
+    "udplocal": attempt(lambda: udp("127.0.0.1")), "udpbind": attempt(udp_bind), "mptcp": attempt(mptcp), "machines": attempt(lambda: os.listdir("/run/skymote-runner")),
 }
+if os.getuid() == 0: out["peer"] = attempt(lambda: peer("/tmp/probe-peer"))
 if "--config-file" in sys.argv:
-    disk = json.load(open(sys.argv[sys.argv.index("--config-file") + 1]))["drives"][1]["path_on_host"]
+    file = sys.argv[sys.argv.index("--config-file") + 1]; config = json.load(open(file)); disk = config["drives"][1]["path_on_host"]
+    out["peer"] = attempt(lambda: peer(config["vsock"]["uds_path"])); out["bound"] = "yes" if os.path.exists(config["vsock"]["uds_path"]) else "DENIED"
+    out["config"] = attempt(lambda: open(file, "r+")); out["create"] = attempt(lambda: open(file + "x", "w"))
+    out["namespace"] = attempt(lambda: os.unshare(os.CLONE_NEWUSER) or "made")
     out["kvm"] = attempt(lambda: open("/dev/kvm", "rb+", buffering=0) and "open")
     with open(disk, "r+") as f: f.write("PROBE " + json.dumps(out) + "\n")
-else: print("PROBE " + json.dumps(out), flush=True)
+else:
+    out["namespace"] = attempt(lambda: os.unshare(os.CLONE_NEWUSER) or "made") # last, because it gives up root
+    print("PROBE " + json.dumps(out), flush=True)
 time.sleep(600)

@@ -1,11 +1,10 @@
 use serde::Deserialize;
-use std::{net::SocketAddr, path::PathBuf};
+use std::path::PathBuf;
 
 /// `/etc/skymote/runner.toml`, written by the owner of the machine. A request can only ask for less.
 #[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
-    pub listen: SocketAddr,
     pub state_dir: PathBuf,
     pub run_dir: PathBuf,
     pub token: TokenRules,

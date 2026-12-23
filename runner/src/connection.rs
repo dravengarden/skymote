@@ -18,6 +18,8 @@ const SILENCE: Duration = Duration::from_secs(45);
 /// Then the other side connects again and shows a new token.
 const LIFE: Duration = Duration::from_secs(15 * 60);
 const AT_ONCE: usize = 64;
+/// For all connections together, because this work goes on when its connection ends.
+static ALL_SLOTS: Semaphore = Semaphore::const_new(256);
 const COMPRESS_FROM: usize = 1024;
 /// Files of at least this size are kept for a while, so that the same content need not be sent twice.
 const REMEMBER_FROM: usize = 4096;
@@ -112,10 +114,11 @@ pub async fn serve(socket: WebSocket, machine: Arc<Machine>) {
         };
         if let Some(data) = data.as_ref().filter(|d| d.len() <= FILE_LIMIT) { memory.add(data); }
         let Ok(slot) = slots.clone().acquire_owned().await else { break };
+        let Ok(shared) = ALL_SLOTS.acquire().await else { break };
         tokio::spawn(async move {
             let result = answer(&machine, request, data).await;
             let _ = send.send(encode(id, result)).await;
-            drop(slot);
+            drop((slot, shared));
         });
     }
     waiting.shutdown().await;

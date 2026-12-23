@@ -33,7 +33,7 @@ if (!only) {
   });
   test("bad requests are refused", async () => {
     const send = async (m: object) => (await talk([JSON.stringify({ id: 1, ...m })]))[0]?.status; assert.equal(await knock(jwt(), "/", {}), 400);
-    assert.equal(await send({ do: "run", key: "none", op: "1", command: "true", timeoutMs: 1000 }), 404); assert.equal(await send({ do: "run", key: "none", op: "1", command: "true", timeoutMs: 700_000 }), 422); assert.equal(await send({ do: "write", key: "none", op: "w", path: "x", data: "A".repeat(400_000) }), 413); assert.equal(await send({ do: "write", key: "none", op: "w", path: "x", sha256: "ab" }), 409);
+    assert.equal(await send({ do: "run", key: "none", op: "1", command: "true", timeoutMs: 1000 }), 404); assert.equal(await send({ do: "run", key: "none", op: "1", command: "true", timeoutMs: 700_000 }), 422); assert.equal(await send({ do: "run", key: "none", op: "1", command: "#".repeat(300_000), timeoutMs: 1000 }), 413); assert.equal(await send({ do: "write", key: "none", op: "w", path: "x", data: "A".repeat(400_000) }), 413); assert.equal(await send({ do: "write", key: "none", op: "w", path: "x", sha256: "ab" }), 409);
     for (const k of ["../../../etc", "/", "a\0b", ""]) assert.equal(await send({ do: "read", key: k, path: "x" }), 404);
     for (const m of ["", "{", "[]", '{"id":1}', '{"id":1,"do":"format"}', '{"id":-1,"do":"status","key":"x"}', new Uint8Array(9), gzipSync(Buffer.alloc(200_000_000, " ")), "x".repeat(1_100_000)]) assert.deepEqual(await talk([m as string]), []); // it hangs up
     assert.deepEqual((await talk(["ping", JSON.stringify({ id: 5, do: "status", key: "x" })], 2)), ["pong", { id: 5, ok: { exists: false } }]);
@@ -101,3 +101,5 @@ if (only === "start") test("start", async () => { const p = make(); await p.open
 if (only === "lost") test("lost", async () => { const p = make(); const r = await p.run("kept", "long", { command: "echo x >> runs; sync; sleep 500", timeoutMs: 600_000 }, signal); assert.equal(r.stopped, "lost"); assert.equal((await p.run("kept", id(), { command: "cat f; wc -l < runs", timeoutMs: 9000 }, signal)).stdout, "kept1\n"); });
 if (only === "gone") test("gone", async () => { assert.equal(await make().status("kept", signal), "unavailable"); });
 if (only === "probe") test("probe", async () => { const p = make(); await p.open("other", signal); await p.open("probe", signal); await p.read("probe", "x", signal).catch(() => {}); });
+if (only === "keys-good") test("keys", async () => { assert.equal(await knock(jwt()), 101); });
+if (only === "keys-bad") test("keys", async () => { assert.equal(await knock(jwt()), 401); });

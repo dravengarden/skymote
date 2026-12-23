@@ -1,9 +1,9 @@
 //! All sandboxes of this machine: their directories, virtual machines and commands.
-use crate::{config::Config, vm::{Vm, ask}};
+use crate::{config::Config, vm::{LARGEST_FILE, LARGEST_OUTPUT, Vm, ask}};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::{collections::{HashMap, VecDeque}, fs, io::Write, os::fd::AsRawFd, path::{Path, PathBuf}, sync::{Arc, Mutex as SyncMutex, atomic::{AtomicU64, Ordering}}, time::{Duration, SystemTime}};
+use std::{collections::{HashMap, VecDeque}, fs, io::{Read, Write}, os::fd::AsRawFd, path::{Path, PathBuf}, sync::{Arc, Mutex as SyncMutex}, time::{Duration, SystemTime}};
 use tokio::{sync::{Mutex, Notify, OnceCell, watch}, time::{Instant, sleep, timeout, timeout_at}};
 
 /// What a request gets instead of an answer.
@@ -61,16 +61,27 @@ struct Running { vm: Vm, users: usize, idle_since: Instant }
 pub struct Machine {
     config: Config,
     vms: Mutex<HashMap<String, Running>>,
-    started: AtomicU64,
     ops: SyncMutex<HashMap<Name, Arc<Op>>>,
     writes: SyncMutex<VecDeque<(Name, Arc<OnceCell<()>>)>>,
 }
 
 /// Enough for all writes that can still be repeated: a lost connection is replaced within seconds.
 const WRITES_REMEMBERED: usize = 4096;
+/// Commands that run or wait for their turn, for all sandboxes.
+const COMMANDS: usize = 128;
+const LONGEST_COMMAND: usize = 256 * 1024;
+/// Results are kept outside the sandbox's disk, so they have their own limit.
+const RESULTS_BYTES: u64 = 128 * 1024 * 1024;
 
 /// Names from requests never become paths.
 fn hash(text: &str) -> String { Sha256::digest(text.as_bytes()).iter().take(20).map(|b| format!("{b:02x}")).collect() }
+
+/// A name that nobody can guess: whoever knows the directory of a virtual machine might reach its socket.
+fn random_name() -> std::io::Result<String> {
+    let mut bytes = [0; 16];
+    fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
 
 fn sync_dir(path: &Path) -> std::io::Result<()> { fs::File::open(path)?.sync_all() }
 
@@ -81,7 +92,7 @@ impl Machine {
         let unfinished = config.state_dir.join("unfinished");
         let _ = fs::remove_dir_all(&unfinished);
         fs::create_dir(unfinished)?;
-        Ok(Arc::new(Self { config, vms: Mutex::default(), started: AtomicU64::default(), ops: SyncMutex::default(), writes: SyncMutex::default() }))
+        Ok(Arc::new(Self { config, vms: Mutex::default(), ops: SyncMutex::default(), writes: SyncMutex::default() }))
     }
 
     fn home(&self, id: &str) -> PathBuf { self.config.state_dir.join("boxes").join(id) }
@@ -147,7 +158,7 @@ impl Machine {
                     if let Some(idle) = idle { vms.remove(&idle).unwrap().vm.end(true).await; }
                 }
                 if !vms.contains_key(id) && vms.len() < self.config.limits.running {
-                    let vm = Vm::start(&self.config, &self.started.fetch_add(1, Ordering::Relaxed).to_string(), &home).map_err(broken)?;
+                    let vm = Vm::start(&self.config, &random_name().map_err(broken)?, &home).map_err(broken)?;
                     vms.insert(id.into(), Running { vm, users: 0, idle_since: Instant::now() });
                 }
                 if let Some(running) = vms.get_mut(id) {
@@ -171,7 +182,7 @@ impl Machine {
     async fn file(&self, key: &str, request: serde_json::Value, data: &[u8]) -> Answer<Vec<Vec<u8>>> {
         let id = hash(key);
         let socket = self.lease(&id).await?;
-        let reply = timeout(Duration::from_secs(30), ask(&socket, &request, data)).await;
+        let reply = timeout(Duration::from_secs(30), ask(&socket, &request, data, LARGEST_FILE)).await;
         self.release(&id, &socket).await;
         match reply {
             Ok(Ok(reply)) => match reply.error { None => Ok(reply.data), Some(text) => refuse(422, text) },
@@ -199,13 +210,16 @@ impl Machine {
     /// Start a command, or find it: the same `op` never starts twice. The result comes from `finish`.
     pub fn start(self: &Arc<Self>, request: RunRequest) -> Answer<Started> {
         if request.timeout_ms == 0 || request.timeout_ms > self.config.limits.command_seconds * 1000 { return refuse(422, "The time limit is not allowed on this machine"); }
+        if request.command.len() > LONGEST_COMMAND { return refuse(413, "The command is too long. Write it to a file first."); }
         let id = hash(&request.key);
         let name = (id.clone(), hash(&request.op));
         let mut ops = self.ops.lock().unwrap();
         if let Some(op) = ops.get(&name) { return Ok(Started::Running(op.clone())); }
         let home = self.existing(&id)?;
         if let Some(done) = self.recorded(&home, &name.1) { return Ok(Started::Done(done)); }
-        if fs::read_dir(home.join("ops")).map_err(broken)?.count() >= self.config.limits.ops_per_sandbox * 2 { return refuse(422, "This sandbox has run its maximum number of commands. Create another one."); }
+        if ops.len() >= COMMANDS { return refuse(503, "This machine is busy with too many commands. Try again later."); }
+        let (files, bytes) = fs::read_dir(home.join("ops")).map_err(broken)?.flatten().fold((0, 0), |(files, bytes), f| (files + 1, bytes + f.metadata().map_or(0, |m| m.len())));
+        if files >= self.config.limits.ops_per_sandbox * 2 || bytes > RESULTS_BYTES { return refuse(422, "This sandbox has run its maximum number of commands. Create another one."); }
         let (send, result) = watch::channel(None);
         let op = Arc::new(Op { result, stop: Notify::new(), watched: SyncMutex::new((0, Instant::now())) });
         ops.insert(name.clone(), op.clone());
@@ -265,7 +279,7 @@ impl Machine {
             }
         };
         let outcome = tokio::select! {
-            reply = timeout_at(end, ask(socket, &message, &[])) => match reply {
+            reply = timeout_at(end, ask(socket, &message, &[], LARGEST_OUTPUT)) => match reply {
                 Ok(Ok(reply)) => {
                     if let Some(text) = reply.error { Outcome { exit_code: 126, stdout: String::new(), stderr: text, stopped: None } } else {
                         let mut parts = reply.data.iter().map(|p| String::from_utf8_lossy(p).into_owned());

@@ -155,8 +155,11 @@ export class Sandboxes {
     });
   }
 
-  /** A run begins: a session that already has sandboxes is likely to use them. */
-  prepare() { for (const name of new Set(this.#rows().map((r) => r.pool))) this.#pools[name]?.provider.prepare?.(); }
+  /** A run begins: connect while the model thinks. Only to machines in use, or to the one that is used by default. */
+  prepare() {
+    const used = new Set(this.#rows().map((r) => r.pool));
+    for (const name of used.size ? used : Object.keys(this.#pools).slice(0, 1)) this.#pools[name]?.provider.prepare?.();
+  }
   /** A run has ended. */
   release() { for (const pool of Object.values(this.#pools)) pool.provider.release?.(); }
 

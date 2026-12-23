@@ -60,7 +60,7 @@ in {
     tunnel = {
       enable = mkEnableOption "the connection to Cloudflare" // { default = true; };
       tokenFile = mkOption { type = types.path; description = "File with the token of the tunnel, readable by root."; };
-      edge = mkOption { type = types.listOf types.str; default = [ "198.41.192.167:7844" "198.41.192.67:7844" "198.41.200.13:7844" "198.41.200.193:7844" ]; description = "Fixed addresses of Cloudflare, so that no name lookup is needed."; };
+      edge = mkOption { type = types.listOf types.str; default = [ "198.41.192.167:7844" "198.41.200.13:7844" "198.41.192.67:7844" "198.41.200.193:7844" "198.41.192.57:7844" "198.41.200.33:7844" "198.41.192.107:7844" "198.41.200.233:7844" ]; description = "Fixed addresses of Cloudflare, so that no name lookup is needed."; };
     };
   };
 

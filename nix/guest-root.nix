@@ -1,0 +1,16 @@
+# The read-only disk of every sandbox: our program and the tools commands can use. Nothing of the host is in it.
+{ lib, stdenv, runCommand, erofs-utils, closureInfo, buildEnv, writeTextDir, guest, tools }:
+let
+  env = buildEnv { name = "sandbox-tools"; paths = tools; pathsToLink = [ "/bin" "/lib" "/include" "/share" "/etc" ]; ignoreCollisions = true; };
+  closure = closureInfo { rootPaths = [ env guest ]; };
+in runCommand "skymote-guest-root.erofs" { nativeBuildInputs = [ erofs-utils ]; } ''
+  mkdir -p root/{nix/store,proc,sys,dev,work,tmp,disk,etc,usr,run,var/tmp}
+  xargs -a ${closure}/store-paths cp -a -t root/nix/store
+  ln -s ${env}/bin root/bin; ln -s ${env}/bin root/usr/bin; ln -s ${env}/lib root/lib
+  cp ${guest}/bin/skymote-guest root/init
+  printf '127.0.0.1 localhost\n::1 localhost\n127.0.0.1 sandbox\n' > root/etc/hosts
+  printf 'root:x:0:0:root:/:/bin/sh\nagent:x:1000:100:agent:/work:/bin/bash\n' > root/etc/passwd
+  printf 'root:x:0:\nusers:x:100:\n' > root/etc/group
+  printf 'hosts: files\npasswd: files\ngroup: files\n' > root/etc/nsswitch.conf
+  mkfs.erofs -zlz4 -T0 --all-root $out root
+''

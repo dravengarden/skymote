@@ -10,6 +10,9 @@
   "observability": { "enabled": true },
   "vars": { "OWNER": "draven", "MODEL": "@cf/deepseek-ai/deepseek-v4.1-flash-1214" },
   "secrets": { "required": ["OWNER_TOKEN"] },
+  // Hawk's runner, through the tunnel `skymote-hawk`. Only this Worker's identity is accepted there.
+  "vpc_services": [{ "binding": "HAWK", "service_id": "01a2a37c-a507-7482-bc7f-c5bd6e2dc795" }],
+  "oidc_tokens": [{ "binding": "HAWK_TOKEN", "audience": "skymote-hawk" }],
   "ai": { "binding": "AI" },
   "r2_buckets": [{ "binding": "SKILLS", "bucket_name": "skymote-skills" }],
   "durable_objects": { "bindings": [

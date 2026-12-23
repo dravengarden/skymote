@@ -5,7 +5,7 @@
 
 | Done when | Shown by |
 |---|---|
-| An agent finishes a task with a skill | Live with DeepSeek: it followed a skill from R2, including a file bundled with it |
+| An agent finishes a task with a skill | Live with DeepSeek: it followed a skill from R2. Files bundled with a skill were not tried live |
 | Each quota that needs no real sandbox stops a hostile script while the session still answers | Local Workers: CPU, memory, script time, output, `store()`, 100 calls, pool size, command time, tool rounds, active time. Unit test: 10 calls at once. Live: an endless loop |
 | A crash at each step of deletion leaves nothing behind | Local Workers: crash after the mark, while sandboxes are destroyed, and before the row is removed. Each time no table and no alarm is left |
 | No statement of ours scans a full table | Unit tests check the query plan of each statement. Exception: `sandboxes`, which has at most as many rows as the pools allow |
@@ -30,6 +30,6 @@ Also shown:
 
 ## Not shown
 
-- Cost of the live version. Cloudflare's analytics for the new objects were still incomplete after 25 minutes. Stage 0 has numbers.
+- Cost of the live version. Cloudflare's analytics for the new objects arrived late and incomplete, so they prove nothing yet. Stage 0 has numbers.
 - Long conversations with compaction, and the size limits of 500 MB and 1 GB.
 - The code and its one-token sign-in were not reviewed by anyone else. Stage 2 plans a separate security review.

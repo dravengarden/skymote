@@ -1,9 +1,9 @@
-# skymote: design and plan (v14)
+# skymote: design and plan (v15)
 
 > A minimal agent harness on Cloudflare. One loop, one tool, any sandbox.
 
 Status: stages 0 and 1 are done, see the results of [stage 0](stage-0.md) and [stage 1](stage-1.md).
-v14 replaces bubblewrap with a virtual machine per sandbox. v10 was reviewed by Astra 6.3 Max and its findings are fixed here. v11 was not reviewed: it puts our own machines
+v14 replaces bubblewrap with a virtual machine per sandbox; v15 replaces single requests to the machine with one connection. v10 was reviewed by Astra 6.3 Max and its findings are fixed here. v11 was not reviewed: it puts our own machines
 first and replaces our own hub and tunnel with Cloudflare's. v9.1 stays in `history/cloud-agent-plan-v9.1.md` as history.
 
 ## 1. Principles
@@ -166,25 +166,39 @@ Every method may be repeated safely. The provider package does not import Pi.
 ### 5.1 The runner
 
 A small Rust program on the machine that listens only on loopback. `cloudflared` connects it to Cloudflare with
-outgoing connections; no port is opened. Every request is a `POST` with JSON and an identity token.
+outgoing connections; no port is opened. A session opens one WebSocket to it, with an identity token.
 
-| Request | Meaning |
+| Message | Meaning |
 |---|---|
 | `open`, `status`, `destroy` | Create, look up or remove a sandbox |
-| `run` | Start a command and answer when it ends, or after 2 seconds without a result. A known `op` is not started again |
-| `wait` with a list of commands | Answer when any of them ends, or after 25 seconds |
+| `run` | Start a command, or find it. A known `op` is not started again. The answer comes when the command ends |
 | `stop` | Stop a command and all its children |
 | `read`, `write` | One file of at most 256 KiB |
 
-- **One waiting request per machine,** whatever the number of commands. Cloudflare allows six requests at once that
-  wait for a response, so ten separate ones would block each other.
-- **The connection is slow and sometimes fails.** Stage 0 measured about 0.5 s per request, and seconds for 256 KiB. So short
-  commands need one request, answers are compressed, and a lost request is sent again, which is safe because every
-  request can be repeated.
-- **Restart of the session or a new release:** the command keeps running and the session asks again.
-- **Nobody asks for 2 minutes:** the runner stops the command. A lost or stopped session leaves no work behind.
+- **Connection lost, session restarted, new release:** commands keep running. The session connects again and repeats every
+  message that has no answer, which is always safe.
+- **Nobody waits for a command for 2 minutes:** the runner stops it. A lost or stopped session leaves no work behind.
 - **Restart of the runner:** systemd ends all virtual machines. Their commands are reported as `lost` and never started
   again, because the runner writes each `op` to disk before it starts the command.
+- Only waiting ends with a connection. Everything else, such as removing a sandbox, always runs to its end.
+- After 15 minutes the runner closes the connection, and the session has to show a new token.
+
+**Efficiency.** Measured from a Durable Object in the west of the USA to Hawk. A round trip takes 240 to 360 ms, depending on the
+hour. Data to Hawk is slow, 50 to 200 KB/s; data from Hawk is fast.
+
+| What we do | When | Why |
+|---|---|---|
+| One WebSocket | From the first request | A separate request takes twice as long as a message. Ten at once took 1,000 ms instead of 260 |
+| Connect early | When a run begins | The model needs longer than the connection. The object is awake anyway |
+| Close | When the run ends, or after 60 s without use | An open socket keeps the object awake |
+| gzip | Messages over 1 KB, both ways | 256 KiB of source text took 0.6 instead of 1.7 s |
+| Send content once | Files from 4 KB, per connection | A skill for five sandboxes crosses the slow line once. Never shared between sessions, so none learns what another has |
+| Notice silence | No answer to a ping for 25 s | Broken connections often do not say so |
+
+Tried or considered, and not used: QUIC (not faster, less stable), several connections for one file (sometimes a little faster,
+sometimes ten times slower), R2 for large files (Hawk downloads from it just as slowly), raising concurrency automatically (Carrack
+measured that it makes transfers slower), letting objects sleep during a command (the daily limit on active time already
+keeps the cost within the included amount: 5 hours a day are about 140,000 of 400,000 GB-s a month).
 
 ### 5.2 One virtual machine per sandbox
 
@@ -297,8 +311,8 @@ Rules that keep it there:
 
 1. **Idle sessions sleep.** Client connections use WebSocket hibernation. One connection that prevents it costs
    332,000 GB-s a month, most of the included amount.
-2. **Waiting is the main cost,** because both objects stay awake during a command. If measurements show that it matters,
-   long commands use Pi's park mechanism: both objects sleep and the session wakes to ask again.
+2. **Waiting is the main cost,** because both objects stay awake during a command. The limit on active minutes bounds it, so we do
+   not need Pi's park mechanism, which would let both objects sleep.
 3. **No forgotten timers.** A pending timer keeps the object awake. In stage 0 one uncleared 40 s timeout tripled the duration.
 4. **Few writes.** Command output is stored once, at the end, not piece by piece.
 5. **A run cannot go on forever.** Besides the quotas in section 4, each session in total and each day has a limit on active
@@ -393,7 +407,7 @@ user gets a warning, at 1 GB the session accepts no new prompt. The hard limit o
   (Agents SDK 0.38 needs Pi 1.11) and keep our own code outside Pi where possible.
 - **An upgrade can end running scripts.** Pi refuses to replay a script on a different code mode version and
   returns an error to the model.
-- **The connection to Hawk is slow.** Agents that move large files between machine and session will feel it. Work should stay
+- **The connection to Hawk is slow.** Every round trip takes 0.25 to 0.4 s, because Hawk reaches Cloudflare through a proxy. Agents that move large files between machine and session will feel it. Work should stay
   inside the sandbox, and only small results come back.
 - **Workers VPC is in beta.** Its API and price can change. Only the provider's connection code depends on it; the
   runner is a plain HTTP server that any other tunnel could reach.

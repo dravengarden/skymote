@@ -26,14 +26,33 @@ impl Outcome {
     fn lost() -> Self { Self { exit_code: 137, stdout: String::new(), stderr: "The command was interrupted and its result is lost. It will not start again.".into(), stopped: Some("lost".into()) } }
 }
 
-#[derive(Deserialize, Clone, PartialEq, Eq, Hash)]
-pub struct OpName { pub key: String, pub op: String }
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunRequest { pub key: String, pub op: String, pub command: String, pub cwd: Option<String>, pub timeout_ms: u64 }
 
-struct Op { result: watch::Receiver<Option<Answer<Outcome>>>, stop: Notify, asked: SyncMutex<Instant> }
+/// `watched` counts who waits for the command, and holds the time the last one left.
+pub struct Op { result: watch::Receiver<Option<Answer<Outcome>>>, stop: Notify, watched: SyncMutex<(usize, Instant)> }
+
+/// Someone waits for the command. Dropped when the connection ends.
+struct Watcher(Arc<Op>);
+impl Watcher {
+    fn new(op: Arc<Op>) -> Self { op.watched.lock().unwrap().0 += 1; Self(op) }
+}
+impl Drop for Watcher {
+    fn drop(&mut self) { let mut watched = self.0.watched.lock().unwrap(); *watched = (watched.0 - 1, Instant::now()); }
+}
+pub enum Started { Done(Outcome), Running(Arc<Op>) }
+impl Started {
+    /// Wait for the end. Dropping the future only ends the waiting; a command nobody waits for is stopped later.
+    pub async fn finish(self) -> Answer<Outcome> {
+        let op = match self { Self::Done(outcome) => return Ok(outcome), Self::Running(op) => op };
+        let watcher = Watcher::new(op);
+        let mut result = watcher.0.result.clone();
+        let ended = result.wait_for(Option::is_some).await.ok().and_then(|r| r.clone());
+        ended.unwrap_or_else(|| Ok(Outcome::lost()))
+    }
+}
+
 struct Running { vm: Vm, users: usize, idle_since: Instant }
 
 pub struct Machine {
@@ -156,31 +175,27 @@ impl Machine {
         self.file(key, json!({ "do": "write", "path": path, "size": data.len() }), data).await.map(drop)
     }
 
-    /// Start a command, or find it: the same `op` never starts twice. Waits for at most `patience`.
-    pub async fn run(self: &Arc<Self>, request: RunRequest, patience: Duration) -> Answer<Option<Outcome>> {
+    /// Start a command, or find it: the same `op` never starts twice. The result comes from `finish`.
+    pub fn start(self: &Arc<Self>, request: RunRequest) -> Answer<Started> {
         if request.timeout_ms == 0 || request.timeout_ms > self.config.limits.command_seconds * 1000 { return refuse(422, "The time limit is not allowed on this machine"); }
         let id = hash(&request.key);
         let name = (id.clone(), hash(&request.op));
-        let op = {
-            let mut ops = self.ops.lock().unwrap();
-            if let Some(op) = ops.get(&name) { op.clone() } else {
-                let home = self.existing(&id)?;
-                if let Some(done) = self.recorded(&home, &name.1) { return Ok(Some(done)); }
-                if fs::read_dir(home.join("ops")).map_err(broken)?.count() >= self.config.limits.ops_per_sandbox * 2 { return refuse(422, "This sandbox has run its maximum number of commands. Create another one."); }
-                let (send, result) = watch::channel(None);
-                let op = Arc::new(Op { result, stop: Notify::new(), asked: SyncMutex::new(Instant::now()) });
-                ops.insert(name.clone(), op.clone());
-                let (machine, op_, name) = (self.clone(), op.clone(), name);
-                tokio::spawn(async move {
-                    let result = machine.execute(&name, &op_, request).await;
-                    // First the result can be found on disk, then the entry goes.
-                    let _ = send.send(Some(result));
-                    machine.ops.lock().unwrap().remove(&name);
-                });
-                op
-            }
-        };
-        wait_one(&op, patience).await.transpose()
+        let mut ops = self.ops.lock().unwrap();
+        if let Some(op) = ops.get(&name) { return Ok(Started::Running(op.clone())); }
+        let home = self.existing(&id)?;
+        if let Some(done) = self.recorded(&home, &name.1) { return Ok(Started::Done(done)); }
+        if fs::read_dir(home.join("ops")).map_err(broken)?.count() >= self.config.limits.ops_per_sandbox * 2 { return refuse(422, "This sandbox has run its maximum number of commands. Create another one."); }
+        let (send, result) = watch::channel(None);
+        let op = Arc::new(Op { result, stop: Notify::new(), watched: SyncMutex::new((0, Instant::now())) });
+        ops.insert(name.clone(), op.clone());
+        let (machine, op_) = (self.clone(), op.clone());
+        tokio::spawn(async move {
+            let result = machine.execute(&name, &op_, request).await;
+            // First the result can be found on disk, then the entry goes.
+            let _ = send.send(Some(result));
+            machine.ops.lock().unwrap().remove(&name);
+        });
+        Ok(Started::Running(op))
     }
 
     /// The result of a command that is not running. One that has started but has none was interrupted.
@@ -207,8 +222,8 @@ impl Machine {
         let unwatched = async {
             let longest = Duration::from_secs(self.config.limits.unwatched_seconds);
             loop {
-                let asked = *op.asked.lock().unwrap();
-                if asked.elapsed() > longest { return; }
+                let (watchers, since) = *op.watched.lock().unwrap();
+                if watchers == 0 && since.elapsed() > longest { return; }
                 sleep(Duration::from_millis(500)).await;
             }
         };
@@ -240,29 +255,8 @@ impl Machine {
         Ok(outcome)
     }
 
-    /// Wait until one of the commands ends. Returns all that have ended.
-    pub async fn wait(&self, names: Vec<OpName>, patience: Duration) -> Vec<(OpName, Answer<Outcome>)> {
-        let end = Instant::now() + patience;
-        loop {
-            let (mut done, mut open) = (Vec::new(), Vec::new());
-            for name in &names {
-                let id = (hash(&name.key), hash(&name.op));
-                let op = self.ops.lock().unwrap().get(&id).cloned();
-                let now = match op {
-                    Some(op) => { *op.asked.lock().unwrap() = Instant::now(); let now = op.result.borrow().clone(); if now.is_none() { open.push(op); } now }
-                    // Not running, so it is recorded. An unknown one was never started here.
-                    None => Some(Ok(self.recorded(&self.home(&id.0), &id.1).unwrap_or_else(Outcome::lost))),
-                };
-                if let Some(result) = now { done.push((name.clone(), result)); }
-            }
-            if !done.is_empty() || open.is_empty() || Instant::now() >= end { return done; }
-            let mut waiting: tokio::task::JoinSet<()> = open.into_iter().map(|op| async move { let mut result = op.result.clone(); let _ = result.wait_for(Option::is_some).await; }).collect();
-            let _ = timeout_at(end, waiting.join_next()).await;
-        }
-    }
-
-    pub fn stop(&self, name: &OpName) {
-        let op = self.ops.lock().unwrap().get(&(hash(&name.key), hash(&name.op))).cloned();
+    pub fn stop(&self, key: &str, op: &str) {
+        let op = self.ops.lock().unwrap().get(&(hash(key), hash(op))).cloned();
         if let Some(op) = op { op.stop.notify_one(); }
     }
 
@@ -289,8 +283,3 @@ impl Machine {
     }
 }
 
-async fn wait_one(op: &Op, patience: Duration) -> Option<Answer<Outcome>> {
-    *op.asked.lock().unwrap() = Instant::now();
-    let mut result = op.result.clone();
-    timeout(patience, result.wait_for(Option::is_some)).await.ok()?.ok()?.clone()
-}

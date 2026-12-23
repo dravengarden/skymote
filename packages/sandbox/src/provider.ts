@@ -14,6 +14,9 @@ export interface SandboxProvider {
   write(ref: string, path: string, data: Uint8Array, signal: AbortSignal): Promise<void>;
   /** Stop everything in the sandbox and remove it. An unknown reference is fine. */
   destroy(ref: string, signal: AbortSignal): Promise<void>;
+  /** Hints, so that a provider can connect early and let go early. */
+  prepare?(): void;
+  release?(): void;
 }
 
 export type SandboxStatus = "available" | "unavailable" | "unknown";

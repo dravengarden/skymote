@@ -6,7 +6,7 @@ import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { Sandboxes, withDeadline, type Pool } from "@skymote/sandbox";
 import { MEMORY_COMMANDS, memoryProvider } from "@skymote/sandbox/memory";
-import { runner } from "@skymote/sandbox-runner";
+import { runner, throughVpc } from "@skymote/sandbox-runner";
 import { PiHarness, skills, type PiModel } from "agents/harness/pi";
 import { Lifecycle, LifecycleCapability, type LifecycleJobContext, type LifecycleJobOutcome } from "agents/lifecycle";
 import { createAI } from "agents/models/pi-ai";
@@ -71,7 +71,7 @@ export class Session extends DurableObject<Env> {
   protected pools(): Record<string, Pool> {
     const { HAWK, HAWK_TOKEN } = this.env;
     if (HAWK && HAWK_TOKEN) {
-      const provider = runner({ service: { fetch: (url, init) => HAWK.fetch(url, init) }, token: () => HAWK_TOKEN.getToken() });
+      const provider = runner({ connect: throughVpc(HAWK, HAWK_TOKEN) });
       return { hawk: { provider, max: 5, about: "Linux without network, 2 CPUs, 4 GB disk. Has bash, git, node 24, python 3, gcc, make, jq, rg. Only the disk is kept between commands: background processes end with their command." } };
     }
     return { memory: { provider: memoryProvider(), max: 5, about: `Files in memory, for trying things out. It is not a real computer and knows only: ${MEMORY_COMMANDS}` } };
@@ -149,6 +149,7 @@ export class Session extends DurableObject<Env> {
   async #run(newest?: number) {
     const kv = this.ctx.storage.kv, since = kv.get<number>("activeSince") ?? Date.now();
     kv.put("activeSince", since);
+    this.sandboxes.prepare(); // the model needs longer than the connection
     let reason: string | undefined;
     const allowance = (await this.#directory().allowance(this.#id())) - (Date.now() - since);
     const timer = setTimeout(() => { reason = "active_time"; this.#timeUp = true; void this.harness.abort().catch(() => {}); }, Math.max(0, allowance));
@@ -165,6 +166,7 @@ export class Session extends DurableObject<Env> {
       for (const event of feed.next(watch.value)) this.#send(event);
     } finally {
       clearTimeout(timer);
+      this.sandboxes.release();
       await watch.stop();
     }
     await this.#directory().used(this.#id(), Date.now() - since, this.ctx.storage.sql.databaseSize);

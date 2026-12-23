@@ -1,0 +1,23 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "skymote-tmp",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "limits": { "cpu_ms": 60000 },
+  "observability": { "enabled": true },
+  "vars": { "OWNER": "draven", "MODEL": "@cf/deepseek-ai/deepseek-v4.1-flash-1214" },
+  "secrets": { "required": ["OWNER_TOKEN"] },
+  "vpc_services": [{ "binding": "HAWK", "service_id": "01a2a2ee-2ff6-78f3-b8d3-0ba3b3d4d777" }],
+  "oidc_tokens": [{ "binding": "HAWK_TOKEN", "audience": "https://hawk.skymote.internal" }],
+  "ai": { "binding": "AI" },
+  "r2_buckets": [{ "binding": "SKILLS", "bucket_name": "skymote-skills" }],
+  "durable_objects": { "bindings": [
+    { "name": "SESSION", "class_name": "Session" },
+    { "name": "DIRECTORY", "class_name": "Directory" },
+    { "name": "SCRIPT", "class_name": "CodemodeSandbox", "script_name": "skymote-script" }
+  ] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Session", "Directory"] }]
+}

@@ -56,6 +56,10 @@ in pkgs.testers.runNixOSTest {
     with subtest("provider, tokens, limits and isolation"):
         node(machine)
 
+    with subtest("no virtual machine is left when every sandbox is gone"):
+        machine.wait_until_succeeds("! pgrep firecracker", timeout=20)
+        assert machine.succeed("ls /run/skymote-runner | wc -l").strip() == "0"
+
     with subtest("a killed runner leaves no process, and its command is lost, not repeated"):
         node(machine, "start")
         assert machine.succeed(vms).strip() == "1"

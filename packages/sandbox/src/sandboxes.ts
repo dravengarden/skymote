@@ -155,6 +155,11 @@ export class Sandboxes {
     });
   }
 
+  /** A run begins: a session that already has sandboxes is likely to use them. */
+  prepare() { for (const name of new Set(this.#rows().map((r) => r.pool))) this.#pools[name]?.provider.prepare?.(); }
+  /** A run has ended. */
+  release() { for (const pool of Object.values(this.#pools)) pool.provider.release?.(); }
+
   /** A script ended: stop its commands that nobody waits for any more, also those of an earlier process. */
   async endScript(script: string): Promise<void> {
     const open = this.#rowsOf(SQL.openCommands, script) as { call: string; sandbox: string }[];

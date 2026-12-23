@@ -6,6 +6,7 @@ import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { Sandboxes, withDeadline, type Pool } from "@skymote/sandbox";
 import { MEMORY_COMMANDS, memoryProvider } from "@skymote/sandbox/memory";
+import { runner } from "@skymote/sandbox-runner";
 import { PiHarness, skills, type PiModel } from "agents/harness/pi";
 import { Lifecycle, LifecycleCapability, type LifecycleJobContext, type LifecycleJobOutcome } from "agents/lifecycle";
 import { createAI } from "agents/models/pi-ai";
@@ -68,6 +69,11 @@ export class Session extends DurableObject<Env> {
   protected addModels(models: MutableModels) { models.setProvider(this.#workersAI().provider); }
   protected skillSources(): SkillSource[] { return [r2(this.env.SKILLS)]; }
   protected pools(): Record<string, Pool> {
+    const { HAWK, HAWK_TOKEN } = this.env;
+    if (HAWK && HAWK_TOKEN) {
+      const provider = runner({ service: { fetch: (url, init) => HAWK.fetch(url, init) }, token: async () => (await HAWK_TOKEN.getToken()).token });
+      return { hawk: { provider, max: 5, about: "Linux without network, 2 CPUs, 4 GB disk. Has bash, git, node 24, python 3, gcc, make, jq, rg. Only the disk is kept between commands: background processes end with their command." } };
+    }
     return { memory: { provider: memoryProvider(), max: 5, about: `Files in memory, for trying things out. It is not a real computer and knows only: ${MEMORY_COMMANDS}` } };
   }
   protected get sandboxes() {
@@ -183,7 +189,7 @@ export class Session extends DurableObject<Env> {
         afterTool: async (call, _result, api) => { if (call.name === tool.name && !call.parent) await this.sandboxes.endScript(String(api.taskId)); return undefined; },
       })],
     });
-    registry.install(sandboxExtension(this.sandboxes));
+    registry.install(sandboxExtension(this.sandboxes, (name) => this.#skillFiles(name)));
     registry.install(codemode);
     await this.#installSkills(registry);
     return { registry, codemode: tool };
@@ -202,6 +208,21 @@ export class Session extends DurableObject<Env> {
         sections: [{ key: "skills", render: () => skillsSection(listed) }],
       });
     } catch (error) { console.error("skills are not available", error); }
+  }
+
+  async #skillFiles(name: string) {
+    for (const source of this.skillSources()) {
+      const listing = await withDeadline(this.limits.skillMs, undefined, "skills", () => source.list());
+      const found = listing.ok ? listing.value.skills.find((s) => s.skill.name === name) : undefined;
+      if (!found) continue;
+      return Promise.all(found.resources.map(async ({ path }) => {
+        const file = await withDeadline(this.limits.skillMs, undefined, path, () => source.readResource(found.skill.name, path));
+        if (!file.ok) throw file.error;
+        const { content, encoding } = file.value;
+        return { path, data: encoding === "base64" ? Uint8Array.from(atob(content), (c) => c.charCodeAt(0)) : new TextEncoder().encode(content) };
+      }));
+    }
+    throw new Error(`There is no skill "${name}"`);
   }
 
   #workersAI() { return (this.#ai ??= createAI({ binding: this.env.AI })); }

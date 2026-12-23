@@ -30,6 +30,8 @@ export class Session extends RealSession {
       const messages = context.messages, last = messages.findLast((m) => m.role === "user" || m.role === "toolResult")!, user = messages.findLast((m) => m.role === "user")!;
       const read = (m: typeof last) => typeof m.content === "string" ? m.content : m.content.map((b) => b.type === "text" ? b.text : "").join("");
       const call = (code: string) => fauxAssistantMessage([fauxToolCall("codemode", { code })], { stopReason: "toolUse" });
+      if (last.role === "user" && /summar/i.test(read(last)) && !read(last).startsWith("RUN")) return fauxAssistantMessage([fauxText("SHORT VERSION")]);
+      if (read(last).startsWith("CONTEXT")) return fauxAssistantMessage([fauxText(JSON.stringify({ chars: messages.reduce((n, m) => n + JSON.stringify(m.content).length, 0), short: messages.some((m) => JSON.stringify(m.content).includes("SHORT VERSION")), first: messages.some((m) => JSON.stringify(m.content).includes("FIRST")), tools: messages.flatMap((m) => "toolsAdded" in m ? (m.toolsAdded ?? []).map((t) => t.name) : []) }))]);
       if (read(user) === "LOOP") return call("return 1");
       if (read(last) === "TOOLS") return fauxAssistantMessage([fauxText(JSON.stringify(messages.flatMap((m) => "toolsAdded" in m ? (m.toolsAdded ?? []).map((t) => t.name) : [])))]);
       if (last.role === "user" && read(last).startsWith("RUN\n")) return call(read(last).slice(4));
@@ -78,7 +80,7 @@ export default {
     const url = new URL(request.url), [root, target, name, method] = url.pathname.split("/").slice(1);
     if (root !== "test") return worker.fetch(request, env);
     const args = await request.json() as unknown[];
-    if (target === "skill") { await env.SKILLS.put(`${name}/SKILL.md`, String(args[0])); return Response.json(null); }
+    if (target === "skill") { for (const [path, text] of Object.entries(args[0] as Record<string, string>)) await env.SKILLS.put(`${name}/${path}`, text); return Response.json(null); }
     const stub = (target === "directory" ? env.DIRECTORY.getByName(env.OWNER) : env.SESSION.getByName(`${env.OWNER}/${name}`)) as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
     try { return Response.json((await stub[method!]!(...args)) ?? null); } catch (error) { return Response.json({ crash: String(error) }); }
   },

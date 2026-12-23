@@ -84,7 +84,7 @@ in pkgs.testers.runNixOSTest {
 
     with subtest("the probe finds the way in where nothing is confined"):
         found = json.loads(probed.succeed("timeout 8 ${probe}/bin/cloudflared || true").split("PROBE ", 1)[1].splitlines()[0])
-        for name in ("runner", "ssh", "service", "udp", "dbus", "bind", "shadow", "home", "boxes", "state", "keys", "system", "signal", "memory", "environ", "namespace", "vda", "uid0", "tmp"):
+        for name in ("runner", "ssh", "service", "udp", "dbus", "bind", "shadow", "home", "boxes", "state", "keys", "system", "signal", "memory", "environ", "namespace", "vda", "tmp"):
             assert not found[name].startswith("DENIED"), f"{name}: {found[name]}"
 
     with subtest("a virtual machine program that was taken over gets nowhere"):

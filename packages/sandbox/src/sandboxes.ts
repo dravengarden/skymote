@@ -6,7 +6,7 @@ export type Store = {
   readonly sql: { exec(query: string, ...bindings: (string | number | null)[]): { toArray(): Record<string, unknown>[] } };
   transactionSync<T>(work: () => T): T;
 };
-export type SandboxFunction = "list" | "create" | "exec" | "read" | "write" | "destroy";
+export type SandboxFunction = "list" | "create" | "exec" | "read" | "write" | "install" | "destroy";
 export type PolicyRequest = { readonly principal: string; readonly fn: SandboxFunction; readonly pool?: string; readonly id?: string };
 /** Asked at every call, so a revocation takes effect at the next one. */
 export type Policy = (request: PolicyRequest) => boolean | Promise<boolean>;
@@ -20,6 +20,7 @@ export const LIMITS = {
   graceMs: 30_000,
   requestMs: 60_000, statusMs: 5_000,
   returnedChars: 64 * 1024, fileBytes: 256 * 1024,
+  installFiles: 100, installBytes: 2 * 1024 * 1024,
 };
 export type Limits = typeof LIMITS;
 
@@ -129,6 +130,20 @@ export class Sandboxes {
       this.#checkSize(args.path, data.byteLength);
       await withDeadline(this.#limits.requestMs, signal, args.id, (s) => pool.provider.write(ref, args.path, data, s));
       return { bytes: data.byteLength };
+    });
+  }
+
+  /** Copy several files into directory `to` in one call, for example a skill. They may come from outside. */
+  install(at: CallId, args: { id: string; to: string }, load: () => Promise<{ path: string; data: Uint8Array }[]>, signal?: AbortSignal) {
+    return this.#call(at, { fn: "install", id: args.id, detail: args.to }, signal, async () => {
+      const { pool, ref } = this.#find(args.id), files = await load(), { installFiles, installBytes } = this.#limits;
+      if (files.length > installFiles || files.reduce((n, f) => n + f.data.byteLength, 0) > installBytes) throw new Error(`Too large: at most ${installFiles} files and ${installBytes} bytes`);
+      for (const f of files) this.#checkSize(f.path, f.data.byteLength);
+      const queue = [...files];
+      await withDeadline(this.#limits.requestMs, signal, args.id, async (s) => {
+        await Promise.all([1, 2, 3, 4].map(async () => { for (let f; (f = queue.shift()); ) { s.throwIfAborted(); await pool.provider.write(ref, `${args.to}/${f.path}`, f.data, s); } }));
+      });
+      return { path: args.to, files: files.map((f) => f.path) };
     });
   }
 

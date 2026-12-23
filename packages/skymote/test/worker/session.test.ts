@@ -26,10 +26,12 @@ test("only the owner gets in, and unknown sessions do not exist", async () => {
 });
 test("the model is offered only codemode", async () => { assert.equal(await answer(await start("TOOLS")), '["codemode"]'); });
 test("a script uses a skill and a sandbox", async () => {
-  await raw("skill/greet", "---\nname: greet\ndescription: How to greet.\n---\nSay AHOY."); 
+  await raw("skill/greet", { "SKILL.md": "---\nname: greet\ndescription: How to greet.\n---\nSay AHOY.", "scripts/a.sh": "echo from the skill\n", "references/deep/b.md": "b" });
+
   const text = await run(`const s = await tools.activate_skill({ name: "greet" }); await tools.sandbox_create({ id: "a" }); await tools.sandbox_write({ id: "a", path: "x/y", content: "one\\n" });
-    const r = await tools.sandbox_exec({ id: "a", command: "cat x/y && exit 3" }); return { ahoy: s.includes("AHOY"), r, l: await tools.sandbox_list({}) , api: await api("sandbox") }`);
-  assert.match(text, /"ahoy":true/); assert.match(text, /"exitCode":3,"stdout":"one\\n"/); assert.match(text, /"free":2/); assert.match(text, /sandbox_exec\(/);
+    const r = await tools.sandbox_exec({ id: "a", command: "cat x/y && exit 3" }); const i = await tools.sandbox_install_skill({ id: "a", name: "greet" }), f = await tools.sandbox_read({ id: "a", path: i.path + "/scripts/a.sh" }), no = await tools.sandbox_install_skill({ id: "a", name: "../x" }).catch((e) => e.message);
+    return { ahoy: s.includes("AHOY"), i, f, no, r, l: await tools.sandbox_list({}) , api: await api("sandbox") }`);
+  assert.match(text, /"ahoy":true/); assert.match(text, /"exitCode":3,"stdout":"one\\n"/); assert.match(text, /"free":2/); assert.match(text, /"path":".skills\/greet","files":\["references\/deep\/b.md","scripts\/a.sh"\]/); assert.match(text, /"content":"echo from the skill\\n"/); assert.match(text, /There is no skill/); assert.match(text, /sandbox_exec\(/);
 });
 test("hostile scripts end alone and the session still answers", async () => {
   const id = await start("RUN\nwhile (true) {}"); let slow = 0, end = false; const watch = (async () => { while (!end) { const t = Date.now(); await api("GET", `/sessions/${id}`); slow = Math.max(slow, Date.now() - t); await sleep(50); } })();
@@ -69,6 +71,13 @@ test("an idle session leaves memory while its client stays connected; a forgotte
   const idle = await open(), held = await open(); await raw(`session/${held.id}/holdTimer`); await sleep(25_000);
   assert.notEqual(await raw(`session/${idle.id}/boot`), idle.boot, "it stayed in memory"); assert.equal(await raw(`session/${held.id}/boot`), held.boot, "this test proves nothing");
   assert.equal(idle.ws.readyState, 1); await api("POST", `/sessions/${idle.id}`, { text: "awake" }); await until("events after sleep", async () => idle.events.at(-1)?.includes('"idle"') && idle.events.some((e) => e.includes("awake"))); idle.ws.close(); held.ws.close();
+});
+test("a long conversation is shortened for the model, and goes on", async () => {
+  const id = await start(`RUN\nstore("k", "kept"); return "FIRST"`), say = async (text: string) => { const n = (await api("GET", `/sessions/${id}`))["entries"].length; await api("POST", `/sessions/${id}`, { text }); await until("reply", async () => { const s = await api("GET", `/sessions/${id}`); return s["busy"] === false && (s["entries"].length > n || n === 50); }); return answer(id); };
+  await answer(id); assert.equal(JSON.parse(await say("CONTEXT 1")).first, true);
+  for (let i = 0; i < 6; i++) await say(`${i} ${"long text ".repeat(15_000)}`);
+  const now = JSON.parse(await say("CONTEXT 2")); console.log(now); assert.equal(now.short, true); assert.equal(now.first, false); assert.ok(now.chars < 700_000); assert.deepEqual([...new Set(now.tools)], ["codemode"]);
+  assert.match(await say(`RUN\nreturn load("k")`), /\nkept$/); await raw(`session/${id}/restart`); await sleep(300); assert.match(await say(`RUN\nreturn load("k") + "!"`), /\nkept!$/);
 });
 test("active time is counted and ends a run", async () => {
   const s = (await api("GET", "/sessions"))["sessions"]; assert.ok(s.length > 5); assert.ok(s.filter((x: any) => x.activeMs > 0 && x.bytes > 0).length >= s.length - 1, JSON.stringify(s));

@@ -9,6 +9,9 @@ export interface Env {
   readonly SCRIPT: { getByName(name: string): CodemodeRemote };
   readonly AI: Ai;
   readonly SKILLS: R2Bucket;
+  /** The runner on our machine through Workers VPC, and the identity it accepts. Without them files are only in memory. */
+  readonly HAWK?: Fetcher;
+  readonly HAWK_TOKEN?: { getToken(): Promise<{ readonly token: string }> };
   readonly MODEL: string;
   readonly OWNER: string;
   /** Secret. Whoever has it is the owner. */

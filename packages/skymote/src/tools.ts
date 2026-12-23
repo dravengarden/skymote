@@ -21,7 +21,10 @@ function scriptTool<P extends object>(name: string, description: string, paramet
   };
 }
 
-export function sandboxExtension(boxes: Sandboxes): Extension {
+/** The files of a skill, without its SKILL.md. */
+export type LoadSkill = (name: string) => Promise<{ path: string; data: Uint8Array }[]>;
+
+export function sandboxExtension(boxes: Sandboxes, loadSkill: LoadSkill): Extension {
   const status = { type: "string", enum: ["available", "unavailable", "unknown"] };
   const tools = [
     scriptTool("sandbox_create", "Create a sandbox, or return it if it exists.", obj({ id: str({ description: "your name for it: a-z, 0-9, -" }), from: opt(str({ description: "pool; default: the first one of sandbox_list()" })) }),
@@ -32,6 +35,8 @@ export function sandboxExtension(boxes: Sandboxes): Extension {
       ({ timeout_ms, ...a }, at, s) => boxes.exec(at, { ...a, ...(timeout_ms === undefined ? {} : { timeoutMs: timeout_ms }) }, s)),
     scriptTool("sandbox_read", "Read a text file of at most 256 KiB.", obj({ id: ID, path: PATH }), obj({ content: str() }), async (a, at, s) => ({ content: await boxes.read(at, a, s) })),
     scriptTool("sandbox_write", "Write a text file and its directories.", obj({ id: ID, path: PATH, content: str() }), obj({ bytes: int() }), (a, at, s) => boxes.write(at, a, s)),
+    scriptTool("sandbox_install_skill", "Copy the files of a skill into a sandbox, to run its scripts there.", obj({ id: ID, name: str({ description: "name of the skill" }) }),
+      obj({ path: str({ description: "directory in the sandbox" }), files: arr(str()) }), (a, at, s) => boxes.install(at, { id: a.id, to: `.skills/${a.name}` }, () => loadSkill(a.name), s)),
     scriptTool("sandbox_list", "This session's sandboxes, and the pools new ones can come from.", obj({}),
       obj({ sandboxes: arr(obj({ id: str(), from: str(), status: status as never })), pools: arr(obj({ from: str(), about: str(), free: int() })) }), (_a, at, s) => boxes.list(at, s)),
     scriptTool("sandbox_destroy", "Delete a sandbox and its files.", obj({ id: ID }), obj({ id: str() }), (a, at, s) => boxes.destroy(at, a, s)),

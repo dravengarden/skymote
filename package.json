@@ -1,0 +1,29 @@
+{
+  "name": "skymote-workspace",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "typecheck": "tsc -p .",
+    "test": "node --test 'packages/*/test/*.test.ts'",
+    "test:worker": "node --test --test-concurrency=1 'packages/skymote/test/worker/*.test.ts'",
+    "check": "npm run typecheck && npm test && npm run test:worker"
+  },
+  "dependencies": {
+    "@earendil-works/chord": "1.11.0",
+    "@earendil-works/pi-ai": "1.11.0",
+    "@earendil-works/pi-codemode": "1.11.0",
+    "@earendil-works/pi-durable": "1.11.0",
+    "@earendil-works/pi-schema": "1.11.0",
+    "@earendil-works/pi-telemetry": "1.11.0",
+    "agents": "0.38.1"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261217.1",
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2",
+    "wrangler": "^4.177.0"
+  }
+}

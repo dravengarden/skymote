@@ -1,0 +1,82 @@
+// The real Session and Directory with a scripted model, small limits and crashes on request. Never deployed.
+import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import type { MutableModels } from "@earendil-works/pi-ai/models";
+import type { Pool, SandboxProvider } from "@skymote/sandbox";
+import { memoryProvider } from "@skymote/sandbox/memory";
+import { Directory as RealDirectory } from "../../src/directory.ts";
+import type { Env } from "../../src/env.ts";
+import { Session as RealSession, SESSION_LIMITS } from "../../src/session.ts";
+import worker from "../../src/index.ts";
+
+// Like a real machine it survives a restart of the objects. Only plain data is shared: workerd forbids sharing promises.
+const boxes = memoryProvider(), started = new Map<string, number>(), stopped = new Set<string>(); let crashOnDestroy = "", directoryLimits: Record<string, number> = {};
+const machine: SandboxProvider = { ...boxes,
+  async run(ref, id, command, signal) {
+    const op = `${ref} ${id}`;
+    const [, seconds, rest] = command.command.match(/^sleep (\S+)(?: && (.*))?$/) ?? [];
+    if (!started.has(op)) started.set(op, Date.now());
+    if (seconds) while (Date.now() < started.get(op)! + Number(seconds) * 1000) { signal.throwIfAborted(); if (stopped.has(op)) return { exitCode: 143, stdout: "", stderr: "" }; await new Promise((r) => setTimeout(r, 50)); }
+    return boxes.run(ref, crypto.randomUUID(), { ...command, command: seconds ? rest ?? "" : command.command }, signal);
+  },
+  async stop(ref, op) { stopped.add(`${ref} ${op}`); } };
+
+export class Session extends RealSession {
+  protected override get limits() { return { ...SESSION_LIMITS, turns: 5 }; }
+  protected override model() { return { provider: "faux", id: "scripted" }; }
+  protected override addModels(models: MutableModels) {
+    const faux = fauxProvider({ provider: "faux", models: [{ id: "scripted" }] });
+    // "RUN\n<code>" calls the tool once and answers with its result; "LOOP" calls it for ever; "TOOLS" lists what is offered.
+    faux.setResponses(Array.from({ length: 2000 }, () => (context) => {
+      const messages = context.messages, last = messages.findLast((m) => m.role === "user" || m.role === "toolResult")!, user = messages.findLast((m) => m.role === "user")!;
+      const read = (m: typeof last) => typeof m.content === "string" ? m.content : m.content.map((b) => b.type === "text" ? b.text : "").join("");
+      const call = (code: string) => fauxAssistantMessage([fauxToolCall("codemode", { code })], { stopReason: "toolUse" });
+      if (read(user) === "LOOP") return call("return 1");
+      if (read(last) === "TOOLS") return fauxAssistantMessage([fauxText(JSON.stringify(messages.flatMap((m) => "toolsAdded" in m ? (m.toolsAdded ?? []).map((t) => t.name) : [])))]);
+      if (last.role === "user" && read(last).startsWith("RUN\n")) return call(read(last).slice(4));
+      return fauxAssistantMessage([fauxText(read(last))]);
+    }));
+    models.setProvider(faux.provider);
+  }
+  protected override pools(): Record<string, Pool> {
+    const provider: SandboxProvider = { ...machine, destroy: async (ref, signal) => {
+      if (crashOnDestroy === this.ctx.id.name) { crashOnDestroy = ""; this.ctx.abort("crash while sandboxes are destroyed"); }
+      return machine.destroy(ref, signal);
+    } };
+    return { memory: { provider, about: "test", max: 3 } };
+  }
+  restart() { setTimeout(() => this.ctx.abort("restart"), 0); }
+  /** What is stored, without starting anything. */
+  async stored() {
+    const names = this.ctx.storage.sql.exec("SELECT name FROM sqlite_master WHERE type = 'table'").toArray().map((r) => String(r["name"]));
+    return { tables: names.filter((n) => !/^(_cf_|__miniflare)/.test(n)), alarm: await this.ctx.storage.getAlarm() };
+  }
+  started() { const refs = this.ctx.storage.sql.exec("SELECT ref FROM sandboxes").toArray().map((r) => String(r["ref"])); return [...started.keys()].filter((op) => refs.includes(op.split(" ")[0]!)); }
+  async calls() { return this.ctx.storage.sql.exec("SELECT * FROM calls").toArray(); }
+}
+
+export class Directory extends RealDirectory {
+  #crash = "";
+  crashAt(point: string, session: string) { this.#crash = point; if (point === "sandboxes") crashOnDestroy = `${this.ctx.id.name}/${session}`; }
+  protected override limits = directoryLimits;
+  limit(limits: Record<string, number>) { directoryLimits = limits; setTimeout(() => this.ctx.abort("new limits"), 0); }
+  protected override async erase(id: string) {
+    await this.ctx.storage.sync(); // a crash before that would undo the mark, and the request would have failed
+    if (this.#crash === "marked") this.ctx.abort("crash after the mark");
+    if (this.#crash === "erased") { await this.env.SESSION.getByName(`${this.ctx.id.name}/${id}`).erase(); this.ctx.abort("crash before the row is removed"); }
+    return super.erase(id);
+  }
+  /** What the alarm would do later. */
+  async retryNow() { await this.alarm(); return { alarm: await this.ctx.storage.getAlarm(), rows: this.ctx.storage.sql.exec("SELECT id, state FROM sessions").toArray() }; }
+  async age(id: string, ms: number) { this.ctx.storage.sql.exec("UPDATE sessions SET updated_at = updated_at - ? WHERE id = ?", ms, id); return this.expire(id); }
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url), [root, target, name, method] = url.pathname.split("/").slice(1);
+    if (root !== "test") return worker.fetch(request, env);
+    const args = await request.json() as unknown[];
+    if (target === "skill") { await env.SKILLS.put(`${name}/SKILL.md`, String(args[0])); return Response.json(null); }
+    const stub = (target === "directory" ? env.DIRECTORY.getByName(env.OWNER) : env.SESSION.getByName(`${env.OWNER}/${name}`)) as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
+    try { return Response.json((await stub[method!]!(...args)) ?? null); } catch (error) { return Response.json({ crash: String(error) }); }
+  },
+} satisfies ExportedHandler<Env>;

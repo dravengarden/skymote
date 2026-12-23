@@ -1,0 +1,18 @@
+{
+  "$schema": "../../../../node_modules/wrangler/config-schema.json",
+  "name": "skymote-test",
+  "main": "entry.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "limits": { "cpu_ms": 60000 },
+  "vars": { "OWNER_TOKEN": "test-token", "OWNER": "draven", "MODEL": "@cf/deepseek-ai/deepseek-v4.1-flash-1214" },
+  "r2_buckets": [{ "binding": "SKILLS", "bucket_name": "skymote-skills" }],
+  "durable_objects": { "bindings": [
+    { "name": "SESSION", "class_name": "Session" },
+    { "name": "DIRECTORY", "class_name": "Directory" },
+    { "name": "SCRIPT", "class_name": "CodemodeSandbox", "script_name": "skymote-script" }
+  ] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Session", "Directory"] }]
+}

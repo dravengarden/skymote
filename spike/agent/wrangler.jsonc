@@ -1,0 +1,10 @@
+{ "name": "skymote-spike-agent", "main": "index.ts", "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"], "workers_dev": true, "preview_urls": false,
+  "limits": { "cpu_ms": 60000 }, "ai": { "binding": "AI" },
+  "vpc_services": [{ "binding": "MACHINE", "service_id": "<vpc-service-id>" }],
+  "oidc_tokens": [{ "binding": "MACHINE_TOKEN", "audience": "https://runner.skymote-spike.internal" }],
+  "observability": { "enabled": true },
+  "durable_objects": { "bindings": [
+    { "name": "SESSION", "class_name": "Session" },
+    { "name": "CODEMODE_SANDBOX", "class_name": "CodemodeSandbox", "script_name": "skymote-spike-script" } ] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Session"] }] }

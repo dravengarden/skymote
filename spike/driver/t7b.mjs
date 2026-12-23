@@ -1,0 +1,3 @@
+import { op } from "./lib.mjs"; const m = (p, b) => op("t7", "machine", { path: p, body: b }), tag = Date.now(); const ids = [0, 1, 2].map((i) => `s.${tag}.${i}`);
+for (const o of ids) await m("start", { op: o, box: "t7.a", timeoutMs: 60000, command: "node -e \"const a=[];for(let i=0;i<30;i++)a.push(Buffer.alloc(5e7,1));setTimeout(()=>console.log('held 1.5G'),6000)\"" });
+const out = {}; while (Object.keys(out).length < 3) Object.assign(out, await m("wait", { ops: ids.filter((i) => !out[i]), ms: 20000 })); console.log(Object.values(out).map((v) => [v.exitCode, v.stdout.trim(), v.stderr.slice(-60)]));

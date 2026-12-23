@@ -1,8 +1,8 @@
-# skymote: design and plan (v11.2)
+# skymote: design and plan (v12)
 
 > A minimal agent harness on Cloudflare. One loop, one tool, any sandbox.
 
-Status: draft for the owner's approval, nothing implemented. "Unverified" marks claims that stage 0 must prove.
+Status: stage 0 passed on 2026-12-23, see [the results](stage-0.md). Nothing beyond test code is implemented.
 v10 was reviewed by Astra 6.3 Max and its findings are fixed here. v11 was not reviewed: it puts our own machines
 first and replaces our own hub and tunnel with Cloudflare's. v9.1 stays in `history/cloud-agent-plan-v9.1.md` as history.
 
@@ -27,7 +27,7 @@ client ──▶ Worker (identity) ──▶ Session Durable Object
                                    ▼
                                  Script Durable Object, in a separate Worker
                                    QuickJS: no network, files or secrets
-                                   │ tools.sandbox.*, tools.<yours>.*
+                                   │ tools.sandbox_*, tools.<yours>  
                                    ▼
                                  Session Durable Object: policy → quota → audit
                                    │ SandboxProvider
@@ -46,9 +46,9 @@ Dynamic Worker, but by about 50 ms in a separate Worker's Durable Object.
 ## 3. The one tool
 
 ```js
-await Promise.all(["t1", "t2"].map(id => tools.sandbox.create({ from: "workers", id })))
+await Promise.all(["t1", "t2"].map(id => tools.sandbox_create({ from: "workers", id })))
 const results = await Promise.all(["t1", "t2"].map((id, i) =>
-  tools.sandbox.exec({ id, command: `npm test -- --shard=${i + 1}/2` })))
+  tools.sandbox_exec({ id, command: `npm test -- --shard=${i + 1}/2` })))
 return results.filter(r => r.exitCode !== 0)
 ```
 
@@ -64,7 +64,8 @@ return results.filter(r => r.exitCode !== 0)
   get its result. It is never started twice (5.1).
 - If only the script's object fails, the script ends with an error and is not replayed. The model decides what to
   do next.
-- The name `codemode` is fixed in Pi. We keep it.
+- The name `codemode` is fixed in Pi. We keep it. Function names are flat (`sandbox_exec`), because Pi has no nested ones.
+- Every function of ours reacts to an abort. Otherwise a script that ran out of time ends, but the run waits for the call.
 
 ### 3.1 Progressive disclosure
 
@@ -77,7 +78,7 @@ return results.filter(r => r.exitCode !== 0)
 
 - Levels 1 to 3 are Pi's own. For level 0 we render the types into our own prompt section from the same schemas,
   because Pi's `inlineBudget` is only a token limit and does not guarantee which tools fit.
-- Every tool except `sandbox` and the skill tools must belong to a namespace. Pi lists a tool without one by name
+- Every tool except the `sandbox_*` ones and the skill tools must belong to a namespace. Pi lists a tool without one by name
   in the prompt, which grows with every tool.
 - Looking up and calling take two scripts, because the model has to read the types first. A `SKILL.md` can
   include the types it needs and save that step.
@@ -96,7 +97,8 @@ return results.filter(r => r.exitCode !== 0)
 | `store()` | 256 Ki characters per value, 1 Mi in total | QuickJS |
 | Sandbox calls per script | 100, at most 10 at once | our `sandbox` tools |
 | Time per command | 2 min, at most 10 min; longer requests are refused | our `sandbox` tools and the runner |
-| Output per command, size per file | 1 MiB | the runner, while streaming |
+| Output per command | stopped at 1 MiB; at most 64 KiB returned, beginning and end | the runner |
+| Size per file read or written | 256 KiB, unless the connection is faster | the runner |
 | Sandboxes per session | `max` of the pool | our `sandbox` tools |
 | Tool rounds per run | 50 | Pi, `maxTurns` |
 
@@ -123,18 +125,18 @@ identity tokens. Neither is a stored secret.
 What scripts can call:
 
 ```ts
-declare const tools: { sandbox: {
-  list(): Promise<{
+declare const tools: {
+  sandbox_list(): Promise<{
     sandboxes: { id: string; about: string; status: "available" | "unavailable" | "unknown" }[]
-    pools: { from: string; about: string; free: number }[]     // what create() accepts
+    pools: { from: string; about: string; free: number }[]     // what sandbox_create accepts
   }>
-  create(a: { from: string; id: string }): Promise<void>
-  exec(a: { id: string; command: string; cwd?: string; timeoutMs?: number }):
+  sandbox_create(a: { from: string; id: string }): Promise<void>
+  sandbox_exec(a: { id: string; command: string; cwd?: string; timeoutMs?: number }):
     Promise<{ exitCode: number; stdout: string; stderr: string; truncated: boolean }>
-  readFile(a: { id: string; path: string }): Promise<string>
-  writeFile(a: { id: string; path: string; content: string }): Promise<void>
-  destroy(a: { id: string }): Promise<void>                    // only for sandboxes made with create
-} }
+  sandbox_read(a: { id: string; path: string }): Promise<string>
+  sandbox_write(a: { id: string; path: string; content: string }): Promise<void>
+  sandbox_destroy(a: { id: string }): Promise<void>                    // only for sandboxes made with sandbox_create
+}
 ```
 
 A command that exits with an error code is a normal result, not an exception. A file over the size limit is
@@ -167,13 +169,16 @@ signed grants of v9.1.
 | Request | Meaning |
 |---|---|
 | `PUT /sandboxes/:key`, `DELETE` | Create or remove a sandbox |
-| `PUT /sandboxes/:key/ops/:op` | Start a command. If `op` is known, nothing is started |
+| `POST /run` | Start a command and answer when it ends, or after 2 seconds with `running`. A known `op` is not started again |
 | `POST /wait` with a list of commands | Answer when any of them ends, or after 25 seconds with `running` |
 | `DELETE /sandboxes/:key/ops/:op` | Stop a command and all its children |
 | `GET`, `PUT /sandboxes/:key/files/*path` | Read or write one file |
 
 - **One waiting request per machine,** whatever the number of commands. Cloudflare allows six requests at once that
   wait for a response, so ten separate ones would block each other.
+- **The connection is slow and sometimes fails.** Stage 0 measured about 0.5 s per request, and seconds for 256 KiB. So short
+  commands need one request, answers are compressed, and a lost request is sent again, which is safe because every
+  request can be repeated.
 - **Restart of the session or a new release:** the command keeps running and the session asks again.
 - **Nobody asks for 2 minutes:** the runner stops the command. A lost or stopped session leaves no work behind.
 - **Restart of the runner:** systemd ends all commands. They are reported as `lost` and never started again, because
@@ -188,6 +193,9 @@ The machine's owner sets them in `/etc/skymote/runner.toml`. A request can only 
 - systemd limits CPU, memory, processes and time per sandbox and for all sandboxes together. Disk use has a limit.
 - Network is off by default. A proxy can allow named domains such as `registry.npmjs.org`. The local network, other
   machines of ours and services on the host are never reachable.
+- A plain directory has no disk limit, so the runner needs a file system quota. This was not tested in stage 0.
+- The sandbox gets a small `/etc` of its own (`hosts`, `passwd`, `group`, `nsswitch.conf`), and nothing from the host's.
+- When a limit stops a command, the result says which one.
 - If a limit cannot be applied, the command does not start.
 - An idle sandbox uses only disk. It is removed with its session, or after 24 hours without use.
 
@@ -207,7 +215,7 @@ Skills use the standard `SKILL.md` folders, stored in R2. The Agents SDK has a P
 1. The system prompt lists only names and descriptions.
 2. A script calls `tools.activate_skill({ name })` for the instructions and `tools.read_skill_resource()` for
    other files.
-3. From stage 2: to run a skill's bash or Python script, `tools.sandbox.installSkill({ id, name })` copies the
+3. From stage 2: to run a skill's bash or Python script, `tools.sandbox_install_skill({ id, name })` copies the
    folder into a sandbox and returns its path. We write this one.
 
 The SDK returns the extension as a plain object. We keep its tools and replace its prompt section, which tells the
@@ -220,7 +228,7 @@ Entirely ours, built from Pi sections in this order: role, rules for scripts and
 `codemode` section, skills, the user's own instructions.
 
 Nothing that changes often goes in it, because that can invalidate the prompt cache. Time and sandbox status come
-from scripts, such as `tools.sandbox.list()`.
+from scripts, such as `tools.sandbox_list()`.
 
 ## 8. Security
 
@@ -250,13 +258,13 @@ List prices on 2026-12-23. The included amounts are shared with everything else 
 | Part | Price | One task of 10 minutes |
 |---|---|---|
 | Workers Paid plan | $5 per month | |
-| Two Durable Objects, awake the whole time | 400,000 GB-s per month included, then $12.50 per million | 154 GB-s; about 2,600 tasks per month are included |
+| Two Durable Objects | 400,000 GB-s per month included, then $12.50 per million | awake the whole time: 154 GB-s, about 2,600 tasks per month are included |
 | Rows written | 50 million per month included, then $1 per million | at most 6,500 in a local test, about 7,700 tasks per month are included |
 | Requests to Durable Objects | 1 million per month included, then $0.15 per million | small |
 | Workers VPC | Free during the beta; later price unknown | |
 
-The local test ran Pi 1.11 on SQLite with a simulated model: 20 rounds, 60 tool calls, every index entry counted as a
-row. Pi saves progress while an answer streams, so slower real answers write more. Stage 0 measures it.
+Stage 0 measured 20 short tasks: 1.7 GB-s and 930 rows written on average, so the included amounts cover about 53,000 of
+them per month. A 5-minute command costs 72 GB-s.
 
 So the expected cost is the $5 plan. Duration beyond the included amount is billed in whole units, so the first step is
 $12.50.
@@ -267,10 +275,11 @@ Rules that keep it there:
    332,000 GB-s a month, most of the included amount.
 2. **Waiting is the main cost,** because both objects stay awake during a command. If measurements show that it matters,
    long commands use Pi's park mechanism: both objects sleep and the session wakes to ask again.
-3. **Few writes.** Command output is stored once, at the end, not piece by piece.
-4. **A run cannot go on forever.** Besides the quotas in section 4, each session and each day has a limit on active
+3. **No forgotten timers.** A pending timer keeps the object awake. In stage 0 one uncleared 40 s timeout tripled the duration.
+4. **Few writes.** Command output is stored once, at the end, not piece by piece.
+5. **A run cannot go on forever.** Besides the quotas in section 4, each session and each day has a limit on active
    minutes, by default 60 and 300. Token use is recorded; optimising model cost comes later.
-5. **An alert at Cloudflare,** not a hard spending limit: that limit covers the whole account and would also stop
+6. **An alert at Cloudflare,** not a hard spending limit: that limit covers the whole account and would also stop
    other projects.
 
 ## 10. Storage, indexes and cleanup
@@ -348,26 +357,10 @@ user gets a warning, at 1 GB the session accepts no new prompt. The hard limit o
 
 | Stage | Work | Done when |
 |---|---|---|
-| 0. Feasibility | Throwaway tests on Cloudflare | See below |
+| 0. Feasibility | Throwaway tests on Cloudflare | Done, see [the results](stage-0.md) |
 | 1. Harness | Pi, one tool, prompt, skills, quotas, directory, cleanup, an in-memory provider | An agent finishes a task with a skill; each quota in section 4 that needs no real sandbox stops a hostile script while the session still answers; a crash at each step of deletion leaves nothing behind; no statement of ours scans a full table |
-| 2. Sandboxes | Runner on Hawk, checked path, pool, `installSkill` | A script runs tests in 5 sandboxes at once; a restart of the session keeps a command and its result; killing the runner or cutting the network leaves no process; a request with a wrong or missing token is refused; reads outside the listed paths, the local network and a memory overrun fail; a separate security review |
+| 2. Sandboxes | Runner on Hawk, checked path, pool, `sandbox_install_skill` | A script runs tests in 5 sandboxes at once; a restart of the session keeps a command and its result; killing the runner or cutting the network leaves no process; a request with a wrong or missing token is refused; reads outside the listed paths, the local network and a memory overrun fail; a separate security review |
 | 3. As needed | More machines, E2B, approval, ACP, Cardea sign-in | A new provider needs no change elsewhere |
-
-Stage 0 must show:
-
-1. DeepSeek writes correct scripts for about 20 typical tasks with only this one tool. Some need a skill, or a tool
-   found through `api()` among about 100. The recorded model requests offer only `codemode`. If it fails, change
-   the prompt, then the model.
-2. After a restart of the session, a script continues without repeating a finished call. After a failure of the
-   script's object, it ends with an error and nothing is repeated.
-3. An endless loop, a memory overrun, a huge output and a raised `max_output_tokens` end or limit only that script.
-4. After a restart at call 99, call 101 is still refused and never more than 10 run at once.
-5. A Durable Object reaches a test server on Hawk through Workers VPC and Cloudflare Tunnel, the server verifies the
-   identity token, and a request that waits 25 seconds is not cut off.
-6. A 5-minute command survives a restart of the session and runs exactly once.
-7. bubblewrap and systemd limits work together for a real `npm test`, with only named domains reachable.
-8. Measured per task: Durable Object duration, rows read and written, and database size. An idle session with a connected client is not billed
-   for duration.
 
 ## 13. Risks
 
@@ -376,6 +369,8 @@ Stage 0 must show:
   (Agents SDK 0.38 needs Pi 1.11) and keep our own code outside Pi where possible.
 - **An upgrade can end running scripts.** Pi refuses to replay a script on a different code mode version and
   returns an error to the model.
+- **The connection to Hawk is slow.** Agents that move large files between machine and session will feel it. Work should stay
+  inside the sandbox, and only small results come back.
 - **Workers VPC is in beta.** Its API and price can change. Only the provider's connection code depends on it; the
   runner is a plain HTTP server that any other tunnel could reach.
 - **Our machine must be online.** If it is not, `list()` says `unavailable` and calls fail by name.

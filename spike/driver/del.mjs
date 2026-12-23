@@ -1,0 +1,1 @@
+import { op, sleep } from "./lib.mjs"; const s = "dc-report"; console.log("before", JSON.stringify(await op(s, "bare")).slice(0, 400)); console.log(await op(s, "delete")); await sleep(3000); const a = await op(s, "bare"); console.log("after", JSON.stringify(a)); await sleep(45000); console.log("45 s later", JSON.stringify(await op(s, "bare")));

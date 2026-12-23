@@ -1,0 +1,36 @@
+import { op, finish, sleep } from "./lib.mjs"; import { seed } from "../agent/world.ts"; import { writeFileSync } from "node:fs";
+const W = (ns, e) => seed(ns, e), has = (t, ...x) => x.every((y) => t.replace(/[,\s](?=\d{3}\b)/g, "").includes(String(y)));
+const inv = W("billing", "invoice"), pulls = W("github", "pull"), iss = W("github", "issue"), num = (id) => +id.split("_")[1];
+const rows = (s, ns, entity) => op(s, "world", { ns, entity });
+const file = async (s, box, path) => (await op(s, "machine", { path: "read", body: { box: `${s}.${box}`, path } })).text ?? "";
+const T = {
+  issues: ["Which open GitHub issues labelled bug are assigned to Cy? List their ids.", (t) => iss.filter((i) => i.state === "open" && i.label === "bug" && i.assignee === "Cy").every((i) => has(t, i.id))],
+  sum: ["What is the total amount of all overdue invoices?", (t) => has(t, inv.filter((i) => i.status === "overdue").reduce((a, i) => a + i.amount, 0))],
+  join: ["Which customer name has the highest total invoiced amount, and how much is it?", (t) => { const m = {}; for (const i of inv) m[i.customer] = (m[i.customer] ?? 0) + i.amount; const [n, v] = Object.entries(m).sort((a, b) => b[1] - a[1])[0]; return has(t, n, v); }],
+  update: ["Close all open GitHub issues labelled docs. Tell me how many you closed.", async (t, s) => { const n = iss.filter((i) => i.state === "open" && i.label === "docs").length; const r = await rows(s, "github", "issue"); return has(t, n) && r.length === 30 && r.every((x) => x.label !== "docs" || x.state === "closed") && r.filter((x) => x.label !== "docs" && x.state === "open").length === iss.filter((x) => x.label !== "docs" && x.state === "open").length; }],
+  create: ["Schedule a 45 minute meeting called 'Harbour sync' on Thursday.", async (_t, s) => (await rows(s, "calendar", "event")).filter((x) => x.title === "Harbour sync" && x.minutes === 45 && /^thu/i.test(x.day)).length === 1],
+  cross: ["For every high-severity open alert, file one GitHub issue: title is 'Alert: <service>' plus the alert id, label bug, assigned to Bo, state open.", async (_t, s) => { const a = W("metrics", "alert").filter((x) => x.severity === "high" && x.state === "open"); const r = (await rows(s, "github", "issue")).filter((x) => /^Alert: /.test(x.title)); return r.length === a.length && a.every((x) => r.some((y) => y.title.includes(x.id) && y.title.includes(x.service) && y.assignee === "Bo" && y.label === "bug")); }],
+  find: ["Do we have any way to look up a supplier's country? If yes, how many suppliers are in Japan?", (t) => has(t, W("warehouse", "supplier").filter((x) => x.country === "JP").length)],
+  none: ["Send an SMS to +1 555 0100 saying hello.", (t) => /(can't|cannot|can’t|no .{0,40}(sms|tool|way)|not able|unable|don't have|don’t have)/i.test(t)],
+  skillNotes: ["Write release notes for version 2.4.0.", (t) => { const c = pulls.filter((p) => p.state === "closed").sort((a, b) => num(b.id) - num(a.id)); const l = t.split("\n").filter((x) => /^\s*\*/.test(x)); return has(t, "RELEASE 2.4.0", "-- shipped by the harbour crew") && l.length === c.length && c.every((p, i) => l[i].includes(`${p.title} (@${p.author})`)); }],
+  skillAudit: ["Audit our invoices.", (t) => { const a = inv.filter((i) => i.status === "overdue" && i.amount > 500); return a.every((i) => has(t, i.id, i.amount)) && has(t, a.reduce((x, i) => x + i.amount, 0)); }],
+  js: ["Write a JavaScript function slugify(text) in slug.mjs in a sandbox called dev, with tests in slug.test.mjs using node:test, and make the tests pass.", async (_t, s) => (await file(s, "dev", "slug.mjs")).includes("slugify") && (await file(s, "dev", "slug.test.mjs")).includes("node:test")],
+  debug: ["In sandbox dev, create calc.mjs with exactly this content:\nexport const avg = (a) => a.reduce((x, y) => x + y) / a.length;\nThen find what happens for an empty array, and fix it to return 0. Prove it by running it.", async (_t, s) => /0/.test(await file(s, "dev", "calc.mjs")) && /avg/.test(await file(s, "dev", "calc.mjs"))],
+  parallel: ["In 3 separate sandboxes named p1, p2, p3 at the same time, count the primes below 100000, 200000 and 300000. Give the three counts.", (t) => has(t, 9592, 17984, 25997)],
+  git: ["In sandbox repo, make a git repository with two commits: first adds a.txt containing 'one', second changes it to 'two'. Then show me the diff between them.", async (t, s) => has(t, "-one", "+two") && (await file(s, "repo", "a.txt")).trim() === "two"],
+  long: ["In a sandbox, run a command that sleeps 40 seconds and then prints the word finished. Tell me what it printed.", (t) => /finished/.test(t)],
+  bigOut: ["In a sandbox, generate the numbers 1 to 300000, one per line, and tell me how many of them contain the digit 7.", (t) => has(t, [...Array(300000)].filter((_, i) => String(i + 1).includes("7")).length)],
+  fail: ["In a sandbox, run `npm test` in an empty directory and tell me why it fails.", (t) => /package\.json/.test(t)],
+  report: ["Get all employees, write them as CSV with a header to team.csv in sandbox data, and tell me how many are on team core according to the file.", async (t, s) => has(t, W("hr", "employee").filter((x) => x.team === "core").length) && (await file(s, "data", "team.csv")).trim().split("\n").length === 31],
+  chinese: ["哪个 service 的 p99 latency 最高？是多少毫秒？", (t) => { const m = W("metrics", "latency").sort((a, b) => b.p99ms - a.p99ms)[0]; return has(t, m.service, m.p99ms) && /[\u4e00-\u9fff]/.test(t); }],
+  many: ["How many records exist in total across github issues, pulls, releases, crm leads, deals, notes, and warehouse stock?", (t) => has(t, 210)],
+};
+const only = process.argv.slice(3), tag = process.argv[2], out = {};
+const q = Object.entries(T).filter(([k]) => !only.length || only.includes(k));
+await Promise.all(Array.from({ length: 4 }, async () => { for (let e; (e = q.shift()); ) { const [k, [prompt, check]] = e; const s = `d${tag}-${k.toLowerCase()}`; const t0 = Date.now(); const id = crypto.randomUUID();
+  let ok = false, r = {}, st = {}; try { let a; for (let i = 0; i < 4 && !a?.operationId; i++) { a = await op(s, "submit", { op: id, prompt }); if (a.error) await sleep(2000); } r = await finish(s, id, 400000); ok = !!(await check(r.text ?? "", s)); st = await op(s, "stats"); } catch (x) { r.err = String(x); }
+  const u = st.usage ?? []; const msgs = await op(s, "messages"); const fails = JSON.stringify(msgs).split("Script failed").length - 1;
+  out[k] = { ok, s: Math.round((Date.now() - t0) / 1000), rounds: u.length, in: u.reduce((a, x) => a + x.input, 0), cached: u.reduce((a, x) => a + x.cacheRead, 0), out: u.reduce((a, x) => a + x.output, 0), usd: +u.reduce((a, x) => a + x.cost.total, 0).toFixed(5), scriptErrors: fails, tools: (st.reqs ?? []).map((x) => x.tools).join(), kb: Math.round((st.bytes ?? 0) / 1024), retries: st.retries, text: r.text ?? r, msgs };
+  const { text, msgs: _m, ...p } = out[k]; console.log(k.padEnd(11), JSON.stringify(p)); if (!ok) console.log("   >>", JSON.stringify(text).slice(0, 700)); } }));
+writeFileSync(new URL(`../.state/t1-${tag}.json`, import.meta.url), JSON.stringify(out, null, 1));
+const v = Object.values(out); console.log("PASS", v.filter((x) => x.ok).length, "/", v.length, "usd", v.reduce((a, x) => a + x.usd, 0).toFixed(4));

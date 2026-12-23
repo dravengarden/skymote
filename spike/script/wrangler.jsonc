@@ -1,0 +1,5 @@
+{ "name": "skymote-spike-script", "main": "index.ts", "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"], "workers_dev": false, "preview_urls": false,
+  "limits": { "cpu_ms": 60000 },
+  "durable_objects": { "bindings": [{ "name": "SANDBOX", "class_name": "CodemodeSandbox" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["CodemodeSandbox"] }] }

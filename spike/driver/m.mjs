@@ -1,0 +1,1 @@
+import { op } from "./lib.mjs"; const [p, b] = process.argv.slice(2); console.log(JSON.stringify(await op("t5x", "machine", { path: p, body: JSON.parse(b ?? "{}") })).replace(/[0-9a-f]{32}/g, "<id>").slice(0, 200));

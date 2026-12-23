@@ -402,7 +402,7 @@ user gets a warning, at 1 GB the session accepts no new prompt. The hard limit o
 |---|---|---|
 | 0. Feasibility | Throwaway tests on Cloudflare | Done, see [the results](stage-0.md) |
 | 1. Harness | Done, see [the results](stage-1.md). Pi, one tool, prompt, skills, quotas, directory, cleanup, an in-memory provider | An agent finishes a task with a skill; each quota in section 4 that needs no real sandbox stops a hostile script while the session still answers; a crash at each step of deletion leaves nothing behind; no statement of ours scans a full table |
-| 2. Sandboxes | Built, not yet active, see [the results so far](stage-2.md). Runner on Hawk, checked path, pool, `sandbox_install_skill` | A script runs tests in 5 sandboxes at once; a restart of the session keeps a command and its result; killing the runner or cutting the network leaves no process; a request with a wrong or missing token is refused; reads outside the listed paths, the local network and a memory overrun fail; a separate security review |
+| 2. Sandboxes | Done, see [the results](stage-2.md). Runner on Hawk, checked path, pool, `sandbox_install_skill` | A script runs tests in 5 sandboxes at once; a restart of the session keeps a command and its result; killing the runner or cutting the network leaves no process; a request with a wrong or missing token is refused; reads outside the listed paths, the local network and a memory overrun fail; a separate security review |
 | 3. As needed | More machines, E2B, approval, ACP, Cardea sign-in | A new provider needs no change elsewhere |
 
 ## 13. Risks

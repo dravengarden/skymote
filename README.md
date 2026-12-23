@@ -5,8 +5,8 @@ A tiny agent harness in the sky, with hands on your own machines.
 One loop ([Pi Durable](https://github.com/earendil-works/pi)), one tool (JavaScript in QuickJS), any sandbox. It runs on
 Cloudflare Durable Objects and reaches your machines through Cloudflare Tunnel.
 
-Status: stage 1. The harness runs, but its only sandbox is a toy in memory. Real machines come with stage 2. See
-[the design](docs/design.md) and the results of [stage 0](docs/stage-0.md) and [stage 1](docs/stage-1.md).
+Status: stage 2. Commands run in virtual machines on Hawk, without a network. See [the design](docs/design.md) and the
+results of [stage 0](docs/stage-0.md), [stage 1](docs/stage-1.md) and [stage 2](docs/stage-2.md).
 
 ## Use
 

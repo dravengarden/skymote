@@ -1,8 +1,8 @@
-# skymote: design and plan (v12)
+# skymote: design and plan (v13)
 
 > A minimal agent harness on Cloudflare. One loop, one tool, any sandbox.
 
-Status: stage 0 passed on 2026-12-23, see [the results](stage-0.md). Nothing beyond test code is implemented.
+Status: stages 0 and 1 are done, see the results of [stage 0](stage-0.md) and [stage 1](stage-1.md).
 v10 was reviewed by Astra 6.3 Max and its findings are fixed here. v11 was not reviewed: it puts our own machines
 first and replaces our own hub and tunnel with Cloudflare's. v9.1 stays in `history/cloud-agent-plan-v9.1.md` as history.
 
@@ -108,14 +108,15 @@ return results.filter(r => r.exitCode !== 0)
 - **Every outside call has a deadline,** including `status`, `destroy`, skill reads and any tool a user adds.
 - **Counting survives a restart.** Replay returns finished calls without running our code again, so a counter in
   memory would start from zero. Each call is admitted in one storage transaction, keyed by Pi's task id for the
-  script and for the call. That transaction counts a call once and reserves one of the 10 slots.
+  script and for the call. That transaction counts the script's rows, and adds the call's row when one of the 10 slots
+  is free. There is no separate counter: reading at most 100 rows is much cheaper than writing one.
 - A replay uses CPU again, so the CPU limit applies to each run of a script, not to all runs together.
 
 ## 5. Sandboxes
 
 ```ts
 sandboxes: {
-  hawk: pool(runner({ service: env.HAWK_RUNNER, token: env.RUNNER_TOKEN }), { max: 5 }),
+  hawk: { provider: runner({ service: env.HAWK_RUNNER, token: env.RUNNER_TOKEN }), about: "...", max: 5 },
 }
 ```
 
@@ -126,16 +127,16 @@ What scripts can call:
 
 ```ts
 declare const tools: {
-  sandbox_list(): Promise<{
-    sandboxes: { id: string; about: string; status: "available" | "unavailable" | "unknown" }[]
+  sandbox_list(a: {}): Promise<{
+    sandboxes: { id: string; from: string; status: "available" | "unavailable" | "unknown" }[]
     pools: { from: string; about: string; free: number }[]     // what sandbox_create accepts
   }>
-  sandbox_create(a: { from: string; id: string }): Promise<void>
-  sandbox_exec(a: { id: string; command: string; cwd?: string; timeoutMs?: number }):
-    Promise<{ exitCode: number; stdout: string; stderr: string; truncated: boolean }>
-  sandbox_read(a: { id: string; path: string }): Promise<string>
-  sandbox_write(a: { id: string; path: string; content: string }): Promise<void>
-  sandbox_destroy(a: { id: string }): Promise<void>                    // only for sandboxes made with sandbox_create
+  sandbox_create(a: { id: string; from?: string }): Promise<{ id: string }>   // default: the first pool
+  sandbox_exec(a: { id: string; command: string; cwd?: string; timeout_ms?: number }):
+    Promise<{ exitCode: number; stdout: string; stderr: string; stopped?: string }>   // why it was ended early
+  sandbox_read(a: { id: string; path: string }): Promise<{ content: string }>
+  sandbox_write(a: { id: string; path: string; content: string }): Promise<{ bytes: number }>
+  sandbox_destroy(a: { id: string }): Promise<{ id: string }>
 }
 ```
 
@@ -149,14 +150,16 @@ interface SandboxProvider {
   readonly kind: string
   open(key: string, signal: AbortSignal): Promise<string>      // same key, same sandbox
   status(ref: string, signal: AbortSignal): Promise<"available" | "unavailable" | "unknown">
-  start(ref: string, op: string, command: Command, signal: AbortSignal): Promise<void>  // same op, same command
-  wait(ops: string[], signal: AbortSignal): Promise<Record<string, CommandResult | "running" | "lost">>
+  run(ref: string, op: string, command: Command, signal: AbortSignal): Promise<CommandResult>
   stop(ref: string, op: string, signal: AbortSignal): Promise<void>
-  readFile(ref: string, path: string, signal: AbortSignal): Promise<Uint8Array>
-  writeFile(ref: string, path: string, data: Uint8Array, signal: AbortSignal): Promise<void>
+  read(ref: string, path: string, signal: AbortSignal): Promise<Uint8Array>
+  write(ref: string, path: string, data: Uint8Array, signal: AbortSignal): Promise<void>
   destroy(ref: string, signal: AbortSignal): Promise<void>
 }
 ```
+
+`op` is unique within one sandbox. The same `op` is the same command: it is never started twice and gives the same result.
+How a provider waits for many commands at once is its own matter.
 
 Every method may be repeated safely. The provider package does not import Pi.
 
@@ -232,6 +235,8 @@ from scripts, such as `tools.sandbox_list()`.
 
 ## 8. Security
 
+- **One owner.** The Worker accepts one bearer token and compares its hash. Whoever has the token is the owner. Other
+  sign-in methods come with stage 3.
 - A script has no network, files, environment or keys. It can only call the functions we give it.
 - Every sandbox call goes through one function: check the principal, ask the policy, check the quota, write an
   audit record, call the provider, record the result. This function lives in the sandbox package, not in a Pi
@@ -277,7 +282,7 @@ Rules that keep it there:
    long commands use Pi's park mechanism: both objects sleep and the session wakes to ask again.
 3. **No forgotten timers.** A pending timer keeps the object awake. In stage 0 one uncleared 40 s timeout tripled the duration.
 4. **Few writes.** Command output is stored once, at the end, not piece by piece.
-5. **A run cannot go on forever.** Besides the quotas in section 4, each session and each day has a limit on active
+5. **A run cannot go on forever.** Besides the quotas in section 4, each session in total and each day has a limit on active
    minutes, by default 60 and 300. Token use is recorded; optimising model cost comes later.
 6. **An alert at Cloudflare,** not a hard spending limit: that limit covers the whole account and would also stop
    other projects.
@@ -304,8 +309,7 @@ deleting its whole database. Pi cannot delete a conversation inside a shared dat
 |---|---|
 | A user's sessions, newest first | `(updated_at DESC, id)`; pages continue after the last row seen, never with `OFFSET` |
 | Open one session | Primary key |
-| Unfinished commands after a restart | Partial index on `calls` where the call has not ended, so it holds only a few rows |
-| Calls of one script, for the quota | Primary key `(script, call)`, and a counter on the script's row |
+| Calls of one script, for the quota and to stop commands it left behind | Primary key `(script, call)`; at most 100 rows |
 
 - Every index costs one more written row per change, so each one needs a query that uses it.
 - A test runs `EXPLAIN QUERY PLAN` on each of our statements and fails on a full scan.
@@ -323,18 +327,19 @@ deleting its whole database. Pi cannot delete a conversation inside a shared dat
 | Active minutes per day, in the directory | After 1 year |
 
 **A session cleans up itself.** It has one job at its expiry time. Activity does not move the job, which would cost a
-write each time. When the job runs, it compares the last activity and either deletes the session or sets itself to the
-new date. An unused session is therefore woken about once, and nothing searches for expired sessions.
+write each time. When the job runs, it asks the directory, which either marks the session for deletion or answers with
+the new date. An unused session is therefore woken about once, and nothing searches for expired sessions.
 
 Deleting is a sequence that can be repeated after a crash:
 
 1. The directory marks the session `deleting`. It disappears from the list and accepts no new requests.
 2. The run is aborted and its sandboxes are destroyed. If the machine is offline, its own 24-hour rule removes them.
-3. The session calls `lifecycle.disableAlarms()`, `lifecycle.dispose()` and `storage.deleteAll()`.
-4. The directory removes the row. Rows that stay `deleting` have a partial index and are retried once a day, only while
-   there are any.
+3. The session closes its connections and calls `lifecycle.disableAlarms()`, `lifecycle.dispose()` and `storage.deleteAll()`.
+4. The directory removes the row. It sets an alarm before step 1, so an interrupted deletion continues after a minute, and
+   after that once a day while any row is still `deleting`. A partial index finds those rows.
 
-Requests go through the directory first, so an old link cannot create a deleted session again.
+A step that fails does not stop the deletion. Only the directory deletes; a session never deletes itself from inside its
+own job. Requests go through the directory first, so an old link cannot create a deleted session again.
 
 **No archive to R2.** A task added about 130 KB in the local test, without long texts. Even 1,000 sessions of 2 MB fit
 into the 5 GB that are included, and more costs $0.20 per GB and month. An archive would save almost nothing and need its own code. Cleanup is
@@ -347,18 +352,18 @@ user gets a warning, at 1 GB the session accepts no new prompt. The hard limit o
 
 | Package | Contents |
 |---|---|
-| `skymote` | `PiHarness` setup, prompt, `sandbox` tools, skills, client connection |
-| `@skymote/sandbox` | Provider interface, checked path, pool, tests for any provider |
-| `@skymote/sandbox-runner` | Provider for our runner |
-| `skymote-runner` | The runner for Linux, with a NixOS module |
+| `skymote` | The Worker: identity, directory, session, prompt, `sandbox` functions, skills, events. Also the `skymote` command |
+| `@skymote/sandbox` | Provider interface, checked path with policy, quota and record, checks for any provider, provider in memory |
 | `@skymote/script-worker` | The QuickJS Worker to deploy, with its limits |
+| `@skymote/sandbox-runner` | Stage 2: provider for our runner |
+| `skymote-runner` | Stage 2: the runner for Linux, with a NixOS module |
 
 ## 12. Plan
 
 | Stage | Work | Done when |
 |---|---|---|
 | 0. Feasibility | Throwaway tests on Cloudflare | Done, see [the results](stage-0.md) |
-| 1. Harness | Pi, one tool, prompt, skills, quotas, directory, cleanup, an in-memory provider | An agent finishes a task with a skill; each quota in section 4 that needs no real sandbox stops a hostile script while the session still answers; a crash at each step of deletion leaves nothing behind; no statement of ours scans a full table |
+| 1. Harness | Done, see [the results](stage-1.md). Pi, one tool, prompt, skills, quotas, directory, cleanup, an in-memory provider | An agent finishes a task with a skill; each quota in section 4 that needs no real sandbox stops a hostile script while the session still answers; a crash at each step of deletion leaves nothing behind; no statement of ours scans a full table |
 | 2. Sandboxes | Runner on Hawk, checked path, pool, `sandbox_install_skill` | A script runs tests in 5 sandboxes at once; a restart of the session keeps a command and its result; killing the runner or cutting the network leaves no process; a request with a wrong or missing token is refused; reads outside the listed paths, the local network and a memory overrun fail; a separate security review |
 | 3. As needed | More machines, E2B, approval, ACP, Cardea sign-in | A new provider needs no change elsewhere |
 

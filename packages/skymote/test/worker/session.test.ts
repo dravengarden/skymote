@@ -60,6 +60,16 @@ test("events: entries, then idle; abort ends a run", async () => {
   await api("POST", `/sessions/${id}`, { text: `RUN\nawait tools.sandbox_create({ id: "a" }); await tools.sandbox_exec({ id: "a", command: "sleep 100" })` }); await until("command", async () => (await raw(`session/${id}/calls`)).length === 2);
   const n = events.length; await api("POST", `/sessions/${id}/abort`); await until("idle", async () => events.slice(n).some((e) => e.type === "idle")); assert.ok((await raw(`session/${id}/calls`)).every((c: any) => c.ended_at !== null)); ws.close();
 });
+test("an idle session leaves memory while its client stays connected; a forgotten timer would prevent it", async () => {
+  const open = async () => {
+    const id = await start(`RUN\nawait tools.sandbox_create({ id: "a" }); return (await tools.sandbox_exec({ id: "a", command: "echo hi" })).stdout`); await answer(id); const events: any[] = [];
+    const ws = new WebSocket(`${base.replace("http", "ws")}/sessions/${id}/events`, { headers: { authorization: "Bearer test-token" } } as never); ws.onmessage = (e) => events.push(String(e.data)); await new Promise((r) => { ws.onopen = r; });
+    return { id, ws, events, boot: await raw(`session/${id}/boot`) };
+  };
+  const idle = await open(), held = await open(); await raw(`session/${held.id}/holdTimer`); await sleep(25_000);
+  assert.notEqual(await raw(`session/${idle.id}/boot`), idle.boot, "it stayed in memory"); assert.equal(await raw(`session/${held.id}/boot`), held.boot, "this test proves nothing");
+  assert.equal(idle.ws.readyState, 1); await api("POST", `/sessions/${idle.id}`, { text: "awake" }); await until("events after sleep", async () => idle.events.at(-1)?.includes('"idle"') && idle.events.some((e) => e.includes("awake"))); idle.ws.close(); held.ws.close();
+});
 test("active time is counted and ends a run", async () => {
   const s = (await api("GET", "/sessions"))["sessions"]; assert.ok(s.length > 5); assert.ok(s.filter((x: any) => x.activeMs > 0 && x.bytes > 0).length >= s.length - 1, JSON.stringify(s));
   await raw("directory/x/limit", { sessionActiveMs: 2500 }); await sleep(200);

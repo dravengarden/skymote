@@ -4,4 +4,10 @@
 - `spike/` is throwaway code for stage 0. Nothing may import it later.
 - Run everything in the dev shell: `nix develop -c <command>`.
 - Cloudflare: use the wrangler profile `draven` only. Temporary resources are named `skymote-spike-*`.
+  `skymote`, `skymote-script` and the bucket `skymote-skills` are the live deployment.
 - Never commit secrets, tokens, tunnel credentials or account ids.
+- `nix develop -c npm run check` must pass before a commit to `main`.
+- Clear every timer. A pending one keeps a Durable Object awake and billed; use `withDeadline()`.
+- Every function a script can call must react to its abort signal and be safe to repeat.
+- New SQL goes into the `SQL` object of its module, where a test checks that it does not scan a table.
+- Test hooks and the scripted model live in `packages/skymote/test/worker/` and are never deployed.

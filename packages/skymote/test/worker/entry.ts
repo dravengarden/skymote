@@ -44,6 +44,9 @@ export class Session extends RealSession {
     } };
     return { memory: { provider, about: "test", max: 3 } };
   }
+  readonly #boot = crypto.randomUUID();
+  boot() { return this.#boot; }
+  holdTimer() { setTimeout(() => {}, 60_000); }
   restart() { setTimeout(() => this.ctx.abort("restart"), 0); }
   /** What is stored, without starting anything. */
   async stored() {

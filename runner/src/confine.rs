@@ -5,6 +5,15 @@ use std::os::unix::process::CommandExt;
 
 type Failure = Box<dyn std::error::Error>;
 
+/// For the runner itself, before it starts any thread: it only accepts connections, so it may not open one to other
+/// services of the host, nor signal their processes.
+pub fn restrict_self() -> Result<(), Failure> {
+    let abi = ABI::V6;
+    let status = Ruleset::default().set_compatibility(CompatLevel::HardRequirement).handle_access(AccessNet::ConnectTcp)?.scope(Scope::from_all(abi))?.create()?.no_new_privs(true).restrict_self()?;
+    if status.ruleset != RulesetStatus::FullyEnforced || !status.no_new_privs { return Err("the kernel cannot enforce the rules".into()); }
+    Ok(())
+}
+
 /// Arguments: `[--ro PATH] [--rw PATH] [--device PATH] [--connect PORT] [--bind PORT] [--fsize BYTES] ... -- PROGRAM ARGS`
 pub fn main(args: Vec<String>) -> Result<(), Failure> {
     let abi = ABI::V6;
@@ -42,4 +51,20 @@ pub fn main(args: Vec<String>) -> Result<(), Failure> {
     if status.ruleset != RulesetStatus::FullyEnforced || !status.no_new_privs { return Err("the kernel cannot enforce the rules".into()); }
     let program = args.next().ok_or("no program")?;
     Err(std::process::Command::new(program).args(args).exec().into())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_runner_accepts_connections_but_opens_none() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        assert!(std::net::TcpStream::connect(address).is_ok());
+        // The rules hold for this thread only.
+        std::thread::spawn(move || {
+            super::restrict_self().unwrap();
+            assert_eq!(std::net::TcpStream::connect(address).unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+            assert!(std::net::TcpListener::bind("127.0.0.1:0").is_ok());
+        }).join().unwrap();
+    }
 }

@@ -47,7 +47,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         Some("confine") => confine::main(args.collect()),
-        Some("serve") => tokio::runtime::Runtime::new()?.block_on(serve(&args.next().ok_or("no configuration file")?)),
+        Some("serve") => {
+            confine::restrict_self()?;
+            tokio::runtime::Runtime::new()?.block_on(serve(&args.next().ok_or("no configuration file")?))
+        }
         _ => Err("usage: skymote-runner serve FILE | confine OPTIONS -- PROGRAM".into()),
     }
 }

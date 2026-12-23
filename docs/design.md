@@ -220,6 +220,7 @@ whole machine. It also needs a file system quota, and would show the host's `/ni
 | Virtual machine | **The border.** Own kernel, two disks and a socket to the runner. No network device, no console, no nested virtualization |
 | Firecracker's seccomp filter | The program that runs the machine can use only a few system calls |
 | Landlock | That program can open only its own disk, its own directory and `/dev/kvm`. No TCP, no signals to others |
+| Landlock, runner | The runner accepts connections but cannot open one, so other services on loopback are out of its reach too |
 | systemd | Own user, no capabilities, none of the host's files, no network except loopback, limits for all sandboxes together |
 
 If a layer cannot be applied, the machine does not start. The runner treats every answer from a guest as hostile: sizes and

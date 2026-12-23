@@ -1,0 +1,7 @@
+# skymote
+
+- The design is `docs/design.md`. Change it when a test proves it wrong.
+- `spike/` is throwaway code for stage 0. Nothing may import it later.
+- Run everything in the dev shell: `nix develop -c <command>`.
+- Cloudflare: use the wrangler profile `draven` only. Temporary resources are named `skymote-spike-*`.
+- Never commit secrets, tokens, tunnel credentials or account ids.

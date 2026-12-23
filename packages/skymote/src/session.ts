@@ -71,7 +71,7 @@ export class Session extends DurableObject<Env> {
   protected pools(): Record<string, Pool> {
     const { HAWK, HAWK_TOKEN } = this.env;
     if (HAWK && HAWK_TOKEN) {
-      const provider = runner({ service: { fetch: (url, init) => HAWK.fetch(url, init) }, token: async () => (await HAWK_TOKEN.getToken()).token });
+      const provider = runner({ service: { fetch: (url, init) => HAWK.fetch(url, init) }, token: () => HAWK_TOKEN.getToken() });
       return { hawk: { provider, max: 5, about: "Linux without network, 2 CPUs, 4 GB disk. Has bash, git, node 24, python 3, gcc, make, jq, rg. Only the disk is kept between commands: background processes end with their command." } };
     }
     return { memory: { provider: memoryProvider(), max: 5, about: `Files in memory, for trying things out. It is not a real computer and knows only: ${MEMORY_COMMANDS}` } };

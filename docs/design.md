@@ -1,9 +1,9 @@
-# skymote: design and plan (v13)
+# skymote: design and plan (v14)
 
 > A minimal agent harness on Cloudflare. One loop, one tool, any sandbox.
 
 Status: stages 0 and 1 are done, see the results of [stage 0](stage-0.md) and [stage 1](stage-1.md).
-v10 was reviewed by Astra 6.3 Max and its findings are fixed here. v11 was not reviewed: it puts our own machines
+v14 replaces bubblewrap with a virtual machine per sandbox. v10 was reviewed by Astra 6.3 Max and its findings are fixed here. v11 was not reviewed: it puts our own machines
 first and replaces our own hub and tunnel with Cloudflare's. v9.1 stays in `history/cloud-agent-plan-v9.1.md` as history.
 
 ## 1. Principles
@@ -36,8 +36,8 @@ client ──▶ Worker (identity) ──▶ Session Durable Object
                                                                        └──── our machine ────┘
 ```
 
-There are two kinds of sandbox. **QuickJS** runs short scripts that decide what to do. A **sandbox** is a directory
-with its own limits on one of our machines, where commands run.
+There are two kinds of sandbox. **QuickJS** runs short scripts that decide what to do. A **sandbox** is a small virtual
+machine with its own disk on one of our machines, where commands run.
 
 QuickJS runs in a separately deployed Worker because it blocks its thread while it computes. Pi measured a
 script computing for 10 seconds: it delayed the session by 10 seconds in the session's own object and in a
@@ -98,7 +98,7 @@ return results.filter(r => r.exitCode !== 0)
 | Sandbox calls per script | 100, at most 10 at once | our `sandbox` tools |
 | Time per command | 2 min, at most 10 min; longer requests are refused | our `sandbox` tools and the runner |
 | Output per command | stopped at 1 MiB; at most 64 KiB returned, beginning and end | the runner |
-| Size per file read or written | 256 KiB, unless the connection is faster | the runner |
+| Size per file read or written | 256 KiB | our `sandbox` tools and the runner |
 | Sandboxes per session | `max` of the pool | our `sandbox` tools |
 | Tool rounds per run | 50 | Pi, `maxTurns` |
 
@@ -116,7 +116,7 @@ return results.filter(r => r.exitCode !== 0)
 
 ```ts
 sandboxes: {
-  hawk: { provider: runner({ service: env.HAWK_RUNNER, token: env.RUNNER_TOKEN }), about: "...", max: 5 },
+  hawk: { provider: runner({ service: env.HAWK, token: ... env.HAWK_TOKEN }), about: "...", max: 5 },
 }
 ```
 
@@ -166,16 +166,15 @@ Every method may be repeated safely. The provider package does not import Pi.
 ### 5.1 The runner
 
 A small Rust program on the machine that listens only on loopback. `cloudflared` connects it to Cloudflare with
-outgoing connections; no port is opened. This replaces the hub, the tunnel protocol, machine registration and
-signed grants of v9.1.
+outgoing connections; no port is opened. Every request is a `POST` with JSON and an identity token.
 
 | Request | Meaning |
 |---|---|
-| `PUT /sandboxes/:key`, `DELETE` | Create or remove a sandbox |
-| `POST /run` | Start a command and answer when it ends, or after 2 seconds with `running`. A known `op` is not started again |
-| `POST /wait` with a list of commands | Answer when any of them ends, or after 25 seconds with `running` |
-| `DELETE /sandboxes/:key/ops/:op` | Stop a command and all its children |
-| `GET`, `PUT /sandboxes/:key/files/*path` | Read or write one file |
+| `open`, `status`, `destroy` | Create, look up or remove a sandbox |
+| `run` | Start a command and answer when it ends, or after 2 seconds without a result. A known `op` is not started again |
+| `wait` with a list of commands | Answer when any of them ends, or after 25 seconds |
+| `stop` | Stop a command and all its children |
+| `read`, `write` | One file of at most 256 KiB |
 
 - **One waiting request per machine,** whatever the number of commands. Cloudflare allows six requests at once that
   wait for a response, so ten separate ones would block each other.
@@ -184,26 +183,46 @@ signed grants of v9.1.
   request can be repeated.
 - **Restart of the session or a new release:** the command keeps running and the session asks again.
 - **Nobody asks for 2 minutes:** the runner stops the command. A lost or stopped session leaves no work behind.
-- **Restart of the runner:** systemd ends all commands. They are reported as `lost` and never started again, because
-  the runner writes each `op` to disk before it starts the command.
+- **Restart of the runner:** systemd ends all virtual machines. Their commands are reported as `lost` and never started
+  again, because the runner writes each `op` to disk before it starts the command.
 
-### 5.2 Limits on the machine
+### 5.2 One virtual machine per sandbox
 
-The machine's owner sets them in `/etc/skymote/runner.toml`. A request can only ask for less.
+A sandbox is a disk file of fixed size. When a command or file access needs it, the runner starts a Firecracker virtual
+machine with that disk, in about 0.3 s. After a minute without use the machine ends and only the file remains.
 
-- Each sandbox is one directory. Commands run under a dedicated user without sudo, in bubblewrap with an empty root
-  and only the listed read-only paths, such as `/nix/store`.
-- systemd limits CPU, memory, processes and time per sandbox and for all sandboxes together. Disk use has a limit.
-- Network is off by default. A proxy can allow named domains such as `registry.npmjs.org`. The local network, other
-  machines of ours and services on the host are never reachable.
-- A plain directory has no disk limit, so the runner needs a file system quota. This was not tested in stage 0.
-- The sandbox gets a small `/etc` of its own (`hosts`, `passwd`, `group`, `nsswitch.conf`), and nothing from the host's.
+Why not bubblewrap, as planned before: its commands would share the kernel of the host, so one kernel bug would open the
+whole machine. It also needs a file system quota, and would show the host's `/nix/store` with its configuration.
+
+**We assume that everything in a sandbox is hostile, also as root in the guest.** What stands in its way:
+
+| Layer | What it does |
+|---|---|
+| Guest | Commands run as an ordinary user, in a cgroup with limits. This keeps the sandbox usable; it is not the border |
+| Virtual machine | **The border.** Own kernel, two disks and a socket to the runner. No network device, no console, no nested virtualization |
+| Firecracker's seccomp filter | The program that runs the machine can use only a few system calls |
+| Landlock | That program can open only its own disk, its own directory and `/dev/kvm`. No TCP, no signals to others |
+| systemd | Own user, no capabilities, none of the host's files, no network except loopback, limits for all sandboxes together |
+
+If a layer cannot be applied, the machine does not start. The runner treats every answer from a guest as hostile: sizes and
+times are limited, and a guest that does not follow the protocol is ended. The runner never mounts a sandbox's disk.
+
+- The owner of the machine sets limits in its NixOS configuration. A request can only ask for less.
+- **No network at all in sandboxes for now.** `npm install` and `git clone` do not work. A proxy for named domains may come later.
+- Tools come from a read-only image that we build: bash, git, node, python, gcc and more.
+- Background processes end with their command.
 - When a limit stops a command, the result says which one.
-- If a limit cannot be applied, the command does not start.
 - An idle sandbox uses only disk. It is removed with its session, or after 24 hours without use.
+- At most 10 sandboxes exist on the machine and 5 run. A sixth replaces an idle one, or waits up to a minute.
 
-These sandboxes share the host's kernel. A kernel bug could let a command escape, so this is for our own agents and not
-for strangers' code. A microVM could replace bubblewrap later without a change to the interface.
+**The tunnel is confined too.** Who controls the Cloudflare account decides where a tunnel leads, and `cloudflared` could
+reach every service on the machine and in the local network. Here systemd limits it to Cloudflare's addresses and loopback, and
+Landlock to the ports of Cloudflare and the runner.
+
+**The runner has no way out.** Another small service fetches Cloudflare's public keys every 10 minutes and stores them in a file.
+
+What remains: a bug in KVM itself, side channels of the processor, and denial of service within the limits. So these
+sandboxes are for our own agents that may have been misled, not for renting out to strangers.
 
 ### 5.3 E2B later
 
@@ -218,8 +237,8 @@ Skills use the standard `SKILL.md` folders, stored in R2. The Agents SDK has a P
 1. The system prompt lists only names and descriptions.
 2. A script calls `tools.activate_skill({ name })` for the instructions and `tools.read_skill_resource()` for
    other files.
-3. From stage 2: to run a skill's bash or Python script, `tools.sandbox_install_skill({ id, name })` copies the
-   folder into a sandbox and returns its path. We write this one.
+3. To run a skill's bash or Python script, `tools.sandbox_install_skill({ id, name })` copies its files into a
+   sandbox and returns the directory. It counts as one call and takes at most 100 files and 2 MiB.
 
 The SDK returns the extension as a plain object. We keep its tools and replace its prompt section, which tells the
 model to call `activate_skill` directly. It reads its sources once at startup, so a changed skill needs a session
@@ -244,8 +263,8 @@ from scripts, such as `tools.sandbox_list()`.
 - **The runner checks every request itself.** It accepts only a token signed by Cloudflare for our Worker's id and
   this machine's own audience. The tunnel alone gives no access. The token proves which Worker is calling, not which
   session; the runner trusts our Worker for that.
-- Whoever can deploy that Worker, or controls the Cloudflare account, can run commands within the limits of
-  `runner.toml`, but not exceed them.
+- Whoever can deploy that Worker, or controls the Cloudflare account, can run commands in sandboxes, within the limits that
+  the machine sets. The way from there to the machine itself is what section 5.2 closes.
 - Sandbox keys are random and the runner names directories by their hash, so a request cannot choose a path.
 - A policy answers allow or deny and is asked at every call. A revocation takes effect at the next call; a command
   already running can continue for at most 10 minutes. Stopping the session ends its commands within 2 minutes even
@@ -355,8 +374,8 @@ user gets a warning, at 1 GB the session accepts no new prompt. The hard limit o
 | `skymote` | The Worker: identity, directory, session, prompt, `sandbox` functions, skills, events. Also the `skymote` command |
 | `@skymote/sandbox` | Provider interface, checked path with policy, quota and record, checks for any provider, provider in memory |
 | `@skymote/script-worker` | The QuickJS Worker to deploy, with its limits |
-| `@skymote/sandbox-runner` | Stage 2: provider for our runner |
-| `skymote-runner` | Stage 2: the runner for Linux, with a NixOS module |
+| `@skymote/sandbox-runner` | Provider for our runner |
+| `skymote-runner` | `runner/` and `nix/`: the runner, the program inside a sandbox, its kernel and image, a NixOS module |
 
 ## 12. Plan
 

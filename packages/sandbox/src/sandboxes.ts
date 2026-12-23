@@ -128,20 +128,31 @@ export class Sandboxes {
     return this.#call(at, { fn: "write", id: args.id, detail: args.path }, signal, async () => {
       const { pool, ref } = this.#find(args.id), data = new TextEncoder().encode(args.content);
       this.#checkSize(args.path, data.byteLength);
-      await withDeadline(this.#limits.requestMs, signal, args.id, (s) => pool.provider.write(ref, args.path, data, s));
+      await withDeadline(this.#limits.requestMs, signal, args.id, (s) => pool.provider.write(ref, opOf(at), args.path, data, s));
       return { bytes: data.byteLength };
     });
   }
 
   /** Copy several files into directory `to` in one call, for example a skill. They may come from outside. */
-  install(at: CallId, args: { id: string; to: string }, load: () => Promise<{ path: string; data: Uint8Array }[]>, signal?: AbortSignal) {
+  install(at: CallId, args: { id: string; to: string }, load: (signal: AbortSignal) => Promise<{ path: string; data: Uint8Array }[]>, signal?: AbortSignal) {
     return this.#call(at, { fn: "install", id: args.id, detail: args.to }, signal, async () => {
-      const { pool, ref } = this.#find(args.id), files = await load(), { installFiles, installBytes } = this.#limits;
-      if (files.length > installFiles || files.reduce((n, f) => n + f.data.byteLength, 0) > installBytes) throw new Error(`Too large: at most ${installFiles} files and ${installBytes} bytes`);
-      for (const f of files) this.#checkSize(f.path, f.data.byteLength);
-      const queue = [...files];
-      await withDeadline(this.#limits.requestMs, signal, args.id, async (s) => {
-        await Promise.all([1, 2, 3, 4].map(async () => { for (let f; (f = queue.shift()); ) { s.throwIfAborted(); await pool.provider.write(ref, `${args.to}/${f.path}`, f.data, s); } }));
+      const { pool, ref } = this.#find(args.id), { installFiles, installBytes } = this.#limits;
+      const files = await withDeadline(this.#limits.requestMs, signal, args.id, async (s) => {
+        const files = await load(s);
+        if (files.length > installFiles || files.reduce((n, f) => n + f.data.byteLength, 0) > installBytes) throw new Error(`Too large: at most ${installFiles} files and ${installBytes} bytes`);
+        for (const f of files) this.#checkSize(f.path, f.data.byteLength);
+        const queue = [...files.entries()];
+        let failed: { error: unknown } | undefined;
+        // After a failure nothing new starts, and what is under way ends before the script hears of it.
+        await Promise.all([1, 2, 3, 4].map(async () => {
+          for (let next; !failed && !s.aborted && (next = queue.shift()); ) {
+            const [i, f] = next;
+            try { await pool.provider.write(ref, `${opOf(at)}/${i}`, `${args.to}/${f.path}`, f.data, s); } catch (error) { failed ??= { error }; }
+          }
+        }));
+        if (failed) throw failed.error;
+        s.throwIfAborted();
+        return files;
       });
       return { path: args.to, files: files.map((f) => f.path) };
     });

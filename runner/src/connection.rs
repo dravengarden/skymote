@@ -36,7 +36,7 @@ enum Request {
     Stop { key: String, op: String },
     Read { key: String, path: String },
     /// `data` is base64. With `sha256` instead, it is content that this connection has carried before.
-    Write { key: String, path: String, data: Option<String>, sha256: Option<String> },
+    Write { key: String, op: String, path: String, data: Option<String>, sha256: Option<String> },
 }
 
 /// Content seen on this connection. Never shared between connections: one session must not learn what another has.
@@ -130,10 +130,10 @@ async fn answer(machine: &Arc<Machine>, request: Request, data: Option<Arc<Vec<u
         Request::Destroy { key } => machine.destroy(&key).await.map(|()| json!({})),
         Request::Stop { key, op } => { machine.stop(&key, &op); Ok(json!({})) }
         Request::Read { key, path } => Ok(json!({ "data": STANDARD.encode(machine.read(&key, &path).await?) })),
-        Request::Write { key, path, .. } => {
+        Request::Write { key, op, path, .. } => {
             let data = data.ok_or(Refusal(409, "Send the data".into()))?;
             if data.len() > FILE_LIMIT { return Err(Refusal(413, format!("At most {FILE_LIMIT} bytes"))); }
-            machine.write(&key, &path, &data).await.map(|()| json!({}))
+            machine.write(&key, &op, &path, &data).await.map(|()| json!({}))
         }
         Request::Run(_) => Err(Refusal(500, "unreachable".into())),
     }

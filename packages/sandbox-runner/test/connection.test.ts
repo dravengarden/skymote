@@ -26,3 +26,24 @@ test("the same content is sent once, unless the machine has forgotten it", async
   let forget = false; const { c, sockets } = setup((m) => m.sha256 && forget ? { status: 409, error: "Send the data" } : { ok: {} }), data = new Uint8Array(5000).fill(7), kinds = () => sockets[0]!.got.map((m) => m.data ? "data" : m.sha256 ? "hash" : "none");
   await c.call({ do: "write" }, signal, data); await c.call({ do: "write" }, signal, data.slice()); await c.call({ do: "write" }, signal, new Uint8Array(10)); forget = true; await c.call({ do: "write" }, signal, data); assert.deepEqual(kinds(), ["data", "hash", "data", "hash", "data"]); c.close();
 });
+/** Like `setup`, but `made` decides what each connection does. */
+function scripted(made: (n: number, s: Fake) => unknown, options = {}) {
+  const sockets: Fake[] = [];
+  const c = new Connection({ pingMs: 20, silenceMs: 90, idleMs: 5000, connectMs: 100, attempts: 3, ...options, connect: async () => {
+    const on: [string, (e: any) => void][] = [], s: Fake = { got: [], closed: false, close() { this.closed = true; }, addEventListener: (t, f) => { on.push([t, f]); }, emit: (t, data) => { for (const [x, f] of on) if (x === t) f({ data }); },
+      send(d) { if (d === "ping") return this.emit("message", "pong"); const m = JSON.parse(d as string); this.got.push(m); queueMicrotask(() => this.emit("message", JSON.stringify({ id: m.id, ok: {} }))); } };
+    sockets.push(s); await made(sockets.length - 1, s); return s; } });
+  return { c, sockets };
+}
+test("a request survives a socket that fails while sending", async () => {
+  const { c, sockets } = scripted((n, s) => { if (n === 0) s.send = () => { throw new Error("closing"); }; }); assert.deepEqual(await c.call({ do: "a" }, signal), {}); assert.equal(sockets.length, 2); c.close();
+});
+test("connections that end, or send nonsense, instead of an answer: fewer and fewer attempts, then an error", async () => {
+  for (const instead of ["close", "message"]) { const { c, sockets } = scripted((_, s) => { s.send = () => queueMicrotask(() => s.emit(instead, "nonsense")); }), t = Date.now(); await assert.rejects(c.call({ do: "a" }, signal), /not reachable/); assert.equal(sockets.length, 3); assert.ok(Date.now() - t > 300); c.close(); }
+});
+test("a connection nobody needs any more is closed as soon as it is made", async () => {
+  const { c, sockets } = scripted(() => wait(30)); c.open(); await wait(5); c.close(); await wait(60); assert.equal(sockets.length, 1); assert.ok(sockets[0]!.closed); assert.deepEqual(await c.call({ do: "a" }, signal), {}); assert.equal(sockets.length, 2); c.close();
+});
+test("a late connection whose closing fails harms nobody", async () => {
+  const { c } = scripted(async (n, s) => { if (n === 0) { s.close = () => { throw new Error("no"); }; await wait(60); } }, { connectMs: 30 }); assert.deepEqual(await c.call({ do: "a" }, signal), {}); await wait(50); c.close();
+});

@@ -1,6 +1,6 @@
 import type { Command, CommandResult, SandboxProvider } from "./provider.ts";
 
-type Box = { files: Map<string, Uint8Array>; ops: Map<string, { result: Promise<CommandResult>; stop: () => void }> };
+type Box = { files: Map<string, Uint8Array>; ops: Map<string, { result: Promise<CommandResult>; stop: () => void }>; written: Set<string> };
 export const MEMORY_COMMANDS = "echo TEXT, echo TEXT > FILE, cat FILE, ls, rm FILE, wc -l FILE, sleep SECONDS, exit CODE, joined with && or ;";
 
 /**
@@ -41,7 +41,7 @@ export function memoryProvider(): SandboxProvider & { readonly started: string[]
   }
   return {
     kind: "memory", started,
-    async open(key) { if (!boxes.has(key)) boxes.set(key, { files: new Map(), ops: new Map() }); return key; },
+    async open(key) { if (!boxes.has(key)) boxes.set(key, { files: new Map(), ops: new Map(), written: new Set() }); return key; },
     async status(ref) { return boxes.has(ref) ? "available" : "unavailable"; },
     async run(ref, op, command: Command) {
       const box = find(ref), known = box.ops.get(op);
@@ -56,7 +56,7 @@ export function memoryProvider(): SandboxProvider & { readonly started: string[]
     },
     async stop(ref, op) { boxes.get(ref)?.ops.get(op)?.stop(); },
     async read(ref, path) { const data = find(ref).files.get(name(path)); if (!data) throw new Error(`${path}: No such file`); return data; },
-    async write(ref, path, data) { find(ref).files.set(name(path), data); },
+    async write(ref, op, path, data) { const box = find(ref); if (box.written.has(op)) return; box.files.set(name(path), data); box.written.add(op); },
     async destroy(ref) { for (const { stop } of boxes.get(ref)?.ops.values() ?? []) stop(); boxes.delete(ref); },
   };
 }

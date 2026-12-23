@@ -11,7 +11,8 @@ export interface SandboxProvider {
   run(ref: string, op: string, command: Command, signal: AbortSignal): Promise<CommandResult>;
   stop(ref: string, op: string, signal: AbortSignal): Promise<void>;
   read(ref: string, path: string, signal: AbortSignal): Promise<Uint8Array>;
-  write(ref: string, path: string, data: Uint8Array, signal: AbortSignal): Promise<void>;
+  /** Like a command, a write with the same `op` happens once. */
+  write(ref: string, op: string, path: string, data: Uint8Array, signal: AbortSignal): Promise<void>;
   /** Stop everything in the sandbox and remove it. An unknown reference is fine. */
   destroy(ref: string, signal: AbortSignal): Promise<void>;
   /** Hints, so that a provider can connect early and let go early. */

@@ -12,7 +12,7 @@ export function runner(options: ConnectionOptions): SandboxProvider {
     run: (key, op, command, signal) => machine.call({ do: "run", key, op, ...command }, signal),
     async stop(key, op, signal) { await machine.call({ do: "stop", key, op }, signal); },
     async read(key, path, signal) { return Uint8Array.from(atob((await machine.call({ do: "read", key, path }, signal)).data), (c) => c.charCodeAt(0)); },
-    async write(key, path, data, signal) { await machine.call({ do: "write", key, path }, signal, data); },
+    async write(key, op, path, data, signal) { await machine.call({ do: "write", key, op, path }, signal, data); },
     async destroy(key, signal) { await machine.call({ do: "destroy", key }, signal); },
     prepare: () => machine.open(),
     release: () => machine.close(),

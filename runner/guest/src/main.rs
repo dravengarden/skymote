@@ -141,7 +141,8 @@ fn write_file(path: &str, data: &[u8]) -> io::Result<()> {
         if !dir.is_empty() && open_inside(&dir, libc::O_PATH | libc::O_DIRECTORY).is_err() {
             let (parent, name) = dir.rsplit_once('/').unwrap_or((".", &dir));
             let (parent, name) = (open_inside(parent, libc::O_PATH | libc::O_DIRECTORY)?, c(name)?);
-            check(unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o755) })?;
+            // Another write may create it at the same moment.
+            if unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o755) } < 0 && io::Error::last_os_error().kind() != io::ErrorKind::AlreadyExists { return Err(io::Error::last_os_error()); }
         }
         dir.push('/');
     }
@@ -190,7 +191,7 @@ fn run(command: &str, cwd: Option<&str>, timeout: Duration, client: RawFd) -> io
         if fs::remove_dir(&group).is_ok() { break; }
         std::thread::sleep(Duration::from_millis(5));
     }
-    if let Err(e) = save() { eprintln!("skymote-guest: {e}"); }
+    save().map_err(|e| io::Error::other(format!("the command ended, but its files could not be saved: {e}")))?;
     result
 }
 

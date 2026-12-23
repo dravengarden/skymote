@@ -153,12 +153,13 @@ interface SandboxProvider {
   run(ref: string, op: string, command: Command, signal: AbortSignal): Promise<CommandResult>
   stop(ref: string, op: string, signal: AbortSignal): Promise<void>
   read(ref: string, path: string, signal: AbortSignal): Promise<Uint8Array>
-  write(ref: string, path: string, data: Uint8Array, signal: AbortSignal): Promise<void>
+  write(ref: string, op: string, path: string, data: Uint8Array, signal: AbortSignal): Promise<void>
   destroy(ref: string, signal: AbortSignal): Promise<void>
 }
 ```
 
 `op` is unique within one sandbox. The same `op` is the same command: it is never started twice and gives the same result.
+A write with the same `op` also happens once, so that repeating it cannot undo a later change.
 How a provider waits for many commands at once is its own matter.
 
 Every method may be repeated safely. The provider package does not import Pi.
@@ -180,6 +181,8 @@ outgoing connections; no port is opened. A session opens one WebSocket to it, wi
 - **Nobody waits for a command for 2 minutes:** the runner stops it. A lost or stopped session leaves no work behind.
 - **Restart of the runner:** systemd ends all virtual machines. Their commands are reported as `lost` and never started
   again, because the runner writes each `op` to disk before it starts the command.
+- **A command stopped while it waits for its turn** is recorded like one that had started. It never starts later.
+- **A lost connection** is replaced after a growing pause. After 8 connections in a row without an answer, calls fail.
 - Only waiting ends with a connection. Everything else, such as removing a sandbox, always runs to its end.
 - After 15 minutes the runner closes the connection, and the session has to show a new token.
 
@@ -202,7 +205,8 @@ keeps the cost within the included amount: 5 hours a day are about 140,000 of 40
 
 ### 5.2 One virtual machine per sandbox
 
-A sandbox is a disk file of fixed size. When a command or file access needs it, the runner starts a Firecracker virtual
+A sandbox is a disk file of fixed size. Its space is taken from the machine when it is created, so sandboxes that fill up
+later cannot fill the machine. When a command or file access needs it, the runner starts a Firecracker virtual
 machine with that disk, in about 0.3 s. After a minute without use the machine ends and only the file remains.
 
 Why not bubblewrap, as planned before: its commands would share the kernel of the host, so one kernel bug would open the

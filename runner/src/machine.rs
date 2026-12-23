@@ -3,8 +3,8 @@ use crate::{config::Config, vm::{Vm, ask}};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::{collections::HashMap, fs, io::Write, path::{Path, PathBuf}, sync::{Arc, Mutex as SyncMutex, atomic::{AtomicU64, Ordering}}, time::{Duration, SystemTime}};
-use tokio::{sync::{Mutex, Notify, watch}, time::{Instant, sleep, timeout, timeout_at}};
+use std::{collections::{HashMap, VecDeque}, fs, io::Write, os::fd::AsRawFd, path::{Path, PathBuf}, sync::{Arc, Mutex as SyncMutex, atomic::{AtomicU64, Ordering}}, time::{Duration, SystemTime}};
+use tokio::{sync::{Mutex, Notify, OnceCell, watch}, time::{Instant, sleep, timeout, timeout_at}};
 
 /// What a request gets instead of an answer.
 #[derive(Clone, Debug)]
@@ -53,14 +53,21 @@ impl Started {
     }
 }
 
+/// The hashes of a sandbox's key and of an `op` in it.
+type Name = (String, String);
+
 struct Running { vm: Vm, users: usize, idle_since: Instant }
 
 pub struct Machine {
     config: Config,
     vms: Mutex<HashMap<String, Running>>,
     started: AtomicU64,
-    ops: SyncMutex<HashMap<(String, String), Arc<Op>>>,
+    ops: SyncMutex<HashMap<Name, Arc<Op>>>,
+    writes: SyncMutex<VecDeque<(Name, Arc<OnceCell<()>>)>>,
 }
+
+/// Enough for all writes that can still be repeated: a lost connection is replaced within seconds.
+const WRITES_REMEMBERED: usize = 4096;
 
 /// Names from requests never become paths.
 fn hash(text: &str) -> String { Sha256::digest(text.as_bytes()).iter().take(20).map(|b| format!("{b:02x}")).collect() }
@@ -74,7 +81,7 @@ impl Machine {
         let unfinished = config.state_dir.join("unfinished");
         let _ = fs::remove_dir_all(&unfinished);
         fs::create_dir(unfinished)?;
-        Ok(Arc::new(Self { config, vms: Mutex::default(), started: AtomicU64::default(), ops: SyncMutex::default() }))
+        Ok(Arc::new(Self { config, vms: Mutex::default(), started: AtomicU64::default(), ops: SyncMutex::default(), writes: SyncMutex::default() }))
     }
 
     fn home(&self, id: &str) -> PathBuf { self.config.state_dir.join("boxes").join(id) }
@@ -100,7 +107,9 @@ impl Machine {
             fs::create_dir(&fresh)?;
             fs::create_dir(fresh.join("ops"))?;
             fs::write(fresh.join("used"), "")?;
-            fs::File::create(fresh.join("disk"))?.set_len(limits.disk_mib * 1024 * 1024)?;
+            // Taken from the free space now, so that sandboxes that fill up later cannot fill the machine.
+            let disk = fs::File::create(fresh.join("disk"))?;
+            if unsafe { libc::fallocate(disk.as_raw_fd(), 0, 0, (limits.disk_mib * 1024 * 1024) as libc::off_t) } != 0 { return Err(std::io::Error::last_os_error()); }
             let made = std::process::Command::new(&self.config.image.mkfs).args(["-q", "-F", "-m", "0", "-E", "lazy_itable_init=1,lazy_journal_init=1,nodiscard"]).arg(fresh.join("disk")).env_clear().stderr(std::process::Stdio::null()).status()?;
             if !made.success() { return Err(std::io::Error::other("mkfs failed")); }
             fs::rename(&fresh, self.home(&id))
@@ -124,7 +133,8 @@ impl Machine {
         }
     }
 
-    /// The socket of the sandbox's virtual machine, which is started if needed. `release` must follow.
+    /// The socket of the sandbox's virtual machine, which is started if needed. `release` must follow. It must not be
+    /// dropped half-way: it may be waiting for another virtual machine to end.
     async fn lease(&self, id: &str) -> Answer<PathBuf> {
         let end = Instant::now() + Duration::from_secs(60);
         loop {
@@ -171,8 +181,19 @@ impl Machine {
     pub async fn read(&self, key: &str, path: &str) -> Answer<Vec<u8>> {
         self.file(key, json!({ "do": "read", "path": path }), &[]).await?.pop().ok_or(Refusal(502, "The sandbox sent nothing".into()))
     }
-    pub async fn write(&self, key: &str, path: &str, data: &[u8]) -> Answer<()> {
-        self.file(key, json!({ "do": "write", "path": path, "size": data.len() }), data).await.map(drop)
+    /// The same `op` writes once. Without that, a repeated write could undo what a command did in between.
+    pub async fn write(&self, key: &str, op: &str, path: &str, data: &[u8]) -> Answer<()> {
+        let name = (hash(key), hash(op));
+        let once = {
+            let mut writes = self.writes.lock().unwrap();
+            if let Some((_, once)) = writes.iter().find(|(n, _)| *n == name) { once.clone() } else {
+                if writes.len() >= WRITES_REMEMBERED { writes.pop_front(); }
+                let once = Arc::new(OnceCell::new());
+                writes.push_back((name, once.clone()));
+                once
+            }
+        };
+        once.get_or_try_init(|| async { self.file(key, json!({ "do": "write", "path": path, "size": data.len() }), data).await.map(drop) }).await.copied()
     }
 
     /// Start a command, or find it: the same `op` never starts twice. The result comes from `finish`.
@@ -204,19 +225,35 @@ impl Machine {
         home.join("ops").join(op).exists().then(Outcome::lost)
     }
 
-    async fn execute(&self, name: &(String, String), op: &Op, request: RunRequest) -> Answer<Outcome> {
+    async fn execute(self: &Arc<Self>, name: &Name, op: &Op, request: RunRequest) -> Answer<Outcome> {
         let id = &name.0;
-        let socket = tokio::select! { socket = self.lease(id) => socket?, () = op.stop.notified() => return Ok(Outcome::lost()) };
+        let (machine, id_) = (self.clone(), id.clone());
+        let mut lease = tokio::spawn(async move { machine.lease(&id_).await });
+        let socket = tokio::select! {
+            socket = &mut lease => socket.map_err(|_| Refusal(500, "The machine failed to do this".into()))??,
+            () = op.stop.notified() => {
+                let (machine, id) = (self.clone(), id.clone());
+                tokio::spawn(async move { if let Ok(Ok(socket)) = lease.await { machine.release(&id, &socket).await; } });
+                // Recorded like one that had started, so that a late repetition does not start it after all.
+                let _ = self.mark(name);
+                return Ok(Outcome::lost());
+            }
+        };
         let result = self.execute_in(name, op, request, &socket).await;
         self.release(id, &socket).await;
         result
     }
 
-    async fn execute_in(&self, name: &(String, String), op: &Op, request: RunRequest, socket: &Path) -> Answer<Outcome> {
+    /// On disk before it starts, so that not even a power failure lets it start twice.
+    fn mark(&self, name: &Name) -> std::io::Result<()> {
         let ops = self.home(&name.0).join("ops");
-        // On disk before it starts, so that not even a power failure lets it start twice.
-        let mark = || -> std::io::Result<()> { fs::File::create_new(ops.join(&name.1))?.sync_all()?; sync_dir(&ops) };
-        mark().map_err(broken)?;
+        fs::File::create_new(ops.join(&name.1))?.sync_all()?;
+        sync_dir(&ops)
+    }
+
+    async fn execute_in(&self, name: &Name, op: &Op, request: RunRequest, socket: &Path) -> Answer<Outcome> {
+        let ops = self.home(&name.0).join("ops");
+        self.mark(name).map_err(broken)?;
         let end = Instant::now() + Duration::from_millis(request.timeout_ms) + Duration::from_secs(25);
         let message = json!({ "do": "run", "command": request.command, "cwd": request.cwd, "timeout_ms": request.timeout_ms });
         let unwatched = async {
@@ -265,11 +302,12 @@ impl Machine {
         let limits = self.config.limits.clone();
         loop {
             sleep(Duration::from_secs(5)).await;
-            {
+            // Under the lock, because a new virtual machine must not use the disk before the old one has ended. One at a
+            // time, so that others need not wait for all of them.
+            loop {
                 let mut vms = self.vms.lock().await;
-                let ids: Vec<String> = vms.iter_mut().filter_map(|(id, r)| ((r.users == 0 && r.idle_since.elapsed().as_secs() >= limits.idle_seconds) || !r.vm.alive()).then(|| id.clone())).collect();
-                // Under the lock, because a new virtual machine must not use the disk before the old one has ended.
-                for id in ids { vms.remove(&id).unwrap().vm.end(true).await; }
+                let Some(id) = vms.iter_mut().find_map(|(id, r)| ((r.users == 0 && r.idle_since.elapsed().as_secs() >= limits.idle_seconds) || !r.vm.alive()).then(|| id.clone())) else { break };
+                vms.remove(&id).unwrap().vm.end(true).await;
             }
             let Ok(boxes) = fs::read_dir(self.config.state_dir.join("boxes")) else { continue };
             for entry in boxes.flatten() {

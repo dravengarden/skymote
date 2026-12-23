@@ -72,7 +72,12 @@ in pkgs.testers.runNixOSTest {
 
     with subtest("a command nobody asks about ends"):
         machine.succeed("rm -rf /var/lib/skymote-runner/boxes/*"); node(machine, "start"); assert machine.succeed(vms).strip() == "1"
+        machine.fail("ls /var/lib/skymote-runner/boxes/*/ops/*.json")
+        machine.wait_until_succeeds("grep -q '\"stopped\":\"lost\"' /var/lib/skymote-runner/boxes/*/ops/*.json", timeout=20) # idle machines write none
         machine.wait_until_succeeds("! pgrep firecracker", timeout=40)
+
+    with subtest("the disk of a sandbox is taken from the free space at once"):
+        assert int(machine.succeed("du -m /var/lib/skymote-runner/boxes/*/disk | cut -f1")) >= 512
 
     with subtest("an unused sandbox is removed"):
         machine.succeed("touch -d '25 hours ago' /var/lib/skymote-runner/boxes/*/used"); machine.sleep(8); node(machine, "gone")

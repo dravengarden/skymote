@@ -62,3 +62,9 @@ test("a result lost after the call ended is fetched again without a second run",
   await boxes.exec(id, { id: "a", command: "echo once" }); assert.equal((await new Sandboxes(options).exec(id, { id: "a", command: "echo once" })).stdout, "once\n");
   assert.equal((provider as ReturnType<typeof memoryProvider>).started.length, 1); await boxes.endScript("l");
 });
+test("install: after a failure nothing new starts, and its deadline also covers loading", async () => {
+  const mem = memoryProvider(); let started = 0, ended = 0; const files = Array.from({ length: 20 }, (_, i) => ({ path: `f${i}`, data: new Uint8Array(1) }));
+  const { boxes } = setup({ limits: { requestMs: 60 } }, { ...mem, async write() { const n = started++; await new Promise((r) => setTimeout(r, n ? 20 : 1)); ended++; if (!n) throw new Error("disk full"); } }); await boxes.create(at(), { id: "a" });
+  await assert.rejects(boxes.install(at(), { id: "a", to: "d" }, async () => files), /disk full/); assert.equal(started, 4); assert.equal(ended, 4);
+  let told = false; await assert.rejects(boxes.install(at(), { id: "a", to: "d" }, (s) => new Promise((_, reject) => s.addEventListener("abort", () => { told = true; reject(s.reason); })))); assert.ok(told); assert.equal(started, 4);
+});

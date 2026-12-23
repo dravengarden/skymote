@@ -149,12 +149,14 @@ export class Session extends DurableObject<Env> {
   async #run(newest?: number) {
     const kv = this.ctx.storage.kv, since = kv.get<number>("activeSince") ?? Date.now();
     kv.put("activeSince", since);
-    this.sandboxes.prepare(); // the model needs longer than the connection
-    let reason: string | undefined;
-    const allowance = (await this.#directory().allowance(this.#id())) - (Date.now() - since);
-    const timer = setTimeout(() => { reason = "active_time"; this.#timeUp = true; void this.harness.abort().catch(() => {}); }, Math.max(0, allowance));
-    const watch = await this.harness.session().watch(), feed = new EventFeed(newest ?? Number(watch.value.entries.at(-1)?.id ?? 0));
+    let reason: string | undefined, timer: ReturnType<typeof setTimeout> | undefined;
+    let watch: Awaited<ReturnType<ReturnType<PiHarness["session"]>["watch"]>> | undefined;
     try {
+      this.sandboxes.prepare(); // the model needs longer than the connection
+      const allowance = (await this.#directory().allowance(this.#id())) - (Date.now() - since);
+      timer = setTimeout(() => { reason = "active_time"; this.#timeUp = true; void this.harness.abort().catch(() => {}); }, Math.max(0, allowance));
+      watch = await this.harness.session().watch();
+      const feed = new EventFeed(newest ?? Number(watch.value.entries.at(-1)?.id ?? 0));
       for (const event of feed.next(watch.value)) this.#send(event);
       watch.start(async (call) => { if (call.kind === "value") for (const event of feed.next(call.value)) this.#send(event); });
       for (let next; (next = (await this.harness.pending())[0]); ) {
@@ -167,7 +169,7 @@ export class Session extends DurableObject<Env> {
     } finally {
       clearTimeout(timer);
       this.sandboxes.release();
-      await watch.stop();
+      await watch?.stop();
     }
     await this.#directory().used(this.#id(), Date.now() - since, this.ctx.storage.sql.databaseSize);
     kv.delete("activeSince");
@@ -191,7 +193,7 @@ export class Session extends DurableObject<Env> {
         afterTool: async (call, _result, api) => { if (call.name === tool.name && !call.parent) await this.sandboxes.endScript(String(api.taskId)); return undefined; },
       })],
     });
-    registry.install(sandboxExtension(this.sandboxes, (name) => this.#skillFiles(name)));
+    registry.install(sandboxExtension(this.sandboxes, (name, signal) => this.#skillFiles(name, signal)));
     registry.install(codemode);
     await this.#installSkills(registry);
     return { registry, codemode: tool };
@@ -212,13 +214,13 @@ export class Session extends DurableObject<Env> {
     } catch (error) { console.error("skills are not available", error); }
   }
 
-  async #skillFiles(name: string) {
+  async #skillFiles(name: string, signal: AbortSignal) {
     for (const source of this.skillSources()) {
-      const listing = await withDeadline(this.limits.skillMs, undefined, "skills", () => source.list());
+      const listing = await withDeadline(this.limits.skillMs, signal, "skills", () => source.list());
       const found = listing.ok ? listing.value.skills.find((s) => s.skill.name === name) : undefined;
       if (!found) continue;
       return Promise.all(found.resources.map(async ({ path }) => {
-        const file = await withDeadline(this.limits.skillMs, undefined, path, () => source.readResource(found.skill.name, path));
+        const file = await withDeadline(this.limits.skillMs, signal, path, () => source.readResource(found.skill.name, path));
         if (!file.ok) throw file.error;
         const { content, encoding } = file.value;
         return { path, data: encoding === "base64" ? Uint8Array.from(atob(content), (c) => c.charCodeAt(0)) : new TextEncoder().encode(content) };

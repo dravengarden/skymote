@@ -26,12 +26,18 @@ async function body(request: Request): Promise<Record<string, unknown>> {
  * DELETE /sessions/:id
  * POST   /sessions/:id/abort
  * GET    /sessions/:id/events   WebSocket with events
+ * GET    /acp                   WebSocket with the Agent Client Protocol, version 2
  * GET    /usage                 what the model cost, per budget
  */
 export async function handle(request: Request, env: Env): Promise<Response> {
   const user = await identify(request, env);
   if (user === undefined) return refuse("Unauthorized", 401);
   const url = new URL(request.url), [root, id, action, ...rest] = url.pathname.split("/").slice(1), { method } = request;
+  if (root === "acp" && !id) {
+    if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return refuse("Expected a WebSocket", 426);
+    // The object needs only the socket. The token stays here.
+    return env.CONNECTION.getByName(`${user}/${crypto.randomUUID()}`).fetch("https://connection/", { headers: { upgrade: "websocket" } });
+  }
   if (root === "usage" && id === undefined) return method === "GET" ? json({ budgets: await env.DIRECTORY.getByName(user).use() }) : refuse("Method not allowed", 405);
   if (root !== "sessions" || rest.length) return refuse("Not found", 404);
   const directory = env.DIRECTORY.getByName(user), session = (of: string) => env.SESSION.getByName(`${user}/${of}`);

@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { RemoteCodemodeSandbox } from "@earendil-works/pi-codemode/portable";
 import { createModels, type Provider } from "@earendil-works/pi-ai/models";
-import { createRegistry, Harness, hook, LiveDoc, ROOT_CONVERSATION_ID, ToolTask, type ToolRegistration } from "@earendil-works/pi-durable";
+import { createRegistry, Harness, hook, LiveDoc, ROOT_CONVERSATION_ID, ToolTask, type ConversationView, type RunFailure, type ToolRegistration } from "@earendil-works/pi-durable";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { Sandboxes, withDeadline, type Pool } from "@skymote/sandbox";
@@ -11,6 +11,9 @@ import { PiHarness, skills, type PiModel } from "agents/harness/pi";
 import { Lifecycle, LifecycleCapability, type LifecycleJobContext, type LifecycleJobOutcome } from "agents/lifecycle";
 import { createAI } from "agents/models/pi-ai";
 import { r2, type SkillSource } from "agents/skills";
+import type { ContentBlock, SessionUpdate, StateUpdate } from "@agentclientprotocol/sdk/experimental/v2";
+import { Subscribers } from "./acp/subscribers.ts";
+import { messageOf, PROMPT_ENTRY, type Source, type State } from "./acp/updates.ts";
 import { checkPrice } from "./budget.ts";
 import type { Env } from "./env.ts";
 import { entriesOf, EventFeed, type Entry, type SessionEvent } from "./events.ts";
@@ -23,14 +26,23 @@ import { sandboxExtension } from "./tools.ts";
 const MB = 1024 * 1024;
 export const SESSION_LIMITS = { scriptMs: 60 * 60_000, scriptOutputTokens: 10_000, turns: 50, promptChars: 200_000, warnBytes: 500 * MB, maxBytes: 1024 * MB, skillMs: 30_000, abortMs: 30_000 };
 export type PromptResult = { readonly operationId: string; readonly warning?: string } | { readonly refused: string };
+/** Where a prompt of an ACP client went. */
+export type Insertion = { readonly messageId: string } | { readonly refused: string } | { readonly cancelled: true } | { readonly unwatched: true };
+type PromptOptions = { operationId: string; steer?: boolean; instructions?: string; blocks?: ContentBlock[] };
+const FULL = "This session is full. Start a new one.", NO_TIME = "This session has no active time left today, or it was deleted";
 
-/** The one durable job of a session: its expiry. It also tells the session when the object has started. */
+/** The durable jobs of a session: its expiry, and the last updates of a run if the object ends before they are delivered. */
 class SessionJobs extends LifecycleCapability {
-  readonly #started: () => void; readonly #expire: () => Promise<number | undefined>;
-  constructor(started: () => void, expire: () => Promise<number | undefined>) { super("skymote"); this.#started = started; this.#expire = expire; }
+  readonly #started: () => void; readonly #expire: () => Promise<number | undefined>; readonly #told: () => boolean;
+  constructor(started: () => void, expire: () => Promise<number | undefined>, told: () => boolean) { super("skymote"); this.#started = started; this.#expire = expire; this.#told = told; }
   override onStart() { this.#started(); }
-  async ensureExpiry() { if (!this.lifecycle.jobs.get("expire")) await this.lifecycle.jobs.push({ id: "expire", fn: "expire", time: Date.now() + DIRECTORY_LIMITS.expireMs }); }
+  /** The directory knows the real time. If this one is too early, it is moved then. */
+  async ensureExpiry(ms = DIRECTORY_LIMITS.expireMs) { if (!this.lifecycle.jobs.get("expire")) await this.lifecycle.jobs.push({ id: "expire", fn: "expire", time: Date.now() + ms }); }
+  /** Wake the object again until `told`. */
+  async ensureTold() { await this.lifecycle.jobs.push({ id: "tell", fn: "tell", time: Date.now() + 60_000 }); }
+  async told() { if (this.lifecycle.jobs.get("tell")) await this.lifecycle.jobs.cancel("tell"); }
   async onJob(context: LifecycleJobContext): Promise<LifecycleJobOutcome | void> {
+    if (context.job.fn === "tell") return this.#told() ? undefined : { rescheduleAt: Date.now() + 60_000 }; // the start has begun with it
     if (context.job.fn !== "expire") return;
     const at = await this.#expire();
     return at === undefined ? undefined : { rescheduleAt: at };
@@ -49,6 +61,12 @@ export class Session extends DurableObject<Env> {
   #erasing = false;
   #erased = false;
   #timeUp = false;
+  /** Prompts and cancellations, one after the other, so that they take effect in the order in which they came. */
+  #order: Promise<unknown> = Promise.resolve();
+  /** Resolved at the next change of the conversation or of what the session does. */
+  #change = Promise.withResolvers<void>();
+  #view: ConversationView | undefined;
+  #state: State = { version: 0, update: { state: "idle" } };
 
   protected readonly harness = new PiHarness({
     harness: async ({ storage, context, instrument }) => {
@@ -57,15 +75,29 @@ export class Session extends DurableObject<Env> {
         reserve: (micros) => this.#directory().reserve(micros), settle: (hour, reserved, actual) => this.#directory().settle(hour, reserved, actual) }));
       const { registry, codemode } = await this.#registry();
       this.#codemode = codemode;
-      return Harness.open(storage, instrument({ models, registry, settings: { toolExecution: "sequential" } }), context);
+      return Harness.open(storage, instrument({ models, registry, settings: { toolExecution: "sequential", afterFailedRun: "continue" } }), context);
     },
     defaults: { model: this.model(), maxTurns: this.limits.turns },
   });
-  readonly #jobs = new SessionJobs(() => { if (this.ctx.storage.kv.get("activeSince") !== undefined) this.#follow(); }, async () => {
+  readonly #jobs = new SessionJobs(() => this.#started(), async () => {
     const expiry = await this.#directory().expire(this.#id());
     return expiry === "gone" ? undefined : expiry.at;
-  });
+  }, () => this.ctx.storage.kv.get("activeFrom") === undefined);
   protected readonly lifecycle = Lifecycle.install(this).use(this.harness).use(this.#jobs);
+
+  readonly #source = (() => {
+    const session = this;
+    return {
+      get view() { return session.#view; },
+      get state() { return session.#state; },
+      page: async (after: number) => {
+        const page = await session.harness.session().entries({ order: "ascending", minEntryId: (after + 1) as never }, 50);
+        return { records: page.items, more: page.items.length === 50 };
+      },
+    } satisfies Source;
+  })();
+  readonly #subscribers = new Subscribers(this.#source, {
+    deliver: (client, updates) => this.env.CONNECTION.getByName(client).deliver(this.#id(), updates), drop: (client) => this.env.CONNECTION.getByName(client).drop() }, this.ctx.storage.kv);
 
   // What a deployment or a test can replace.
   protected model(): PiModel { return this.#workersAI()(this.env.MODEL as never); }
@@ -86,33 +118,125 @@ export class Session extends DurableObject<Env> {
 
   // Calls from the Worker, which has checked that the session exists.
 
-  async prompt(text: string, options: { operationId: string; steer?: boolean; instructions?: string }): Promise<PromptResult> {
-    if (text.trim() === "" || text.length > this.limits.promptChars) return { refused: `A prompt has 1 to ${this.limits.promptChars} characters` };
+  prompt(text: string, options: PromptOptions): Promise<PromptResult> { return this.#inOrder(() => this.#admit(text, options)); }
+  async #admit(text: string, options: PromptOptions): Promise<PromptResult> {
+    if (!this.#fits(text)) return { refused: this.#size() };
     const bytes = this.ctx.storage.sql.databaseSize;
-    if (bytes > this.limits.maxBytes) return { refused: "This session is full. Start a new one." };
+    if (bytes > this.limits.maxBytes) return { refused: FULL };
     // Asked before anything is written, so that a late prompt cannot bring a deleted session back.
-    if (this.#erasing || this.#timeUp || (await this.#directory().allowance(this.#id())) <= 0) return { refused: "This session has no active time left today, or it was deleted" };
+    if (this.#erasing || this.#timeUp || (await this.#directory().allowance(this.#id())) <= 0) return { refused: NO_TIME };
     const broke = await this.#directory().overBudget(mostOf(checkPrice(this.env.PRICE), text));
     if (broke !== null) return { refused: broke };
-    await this.lifecycle.start();
-    await this.harness.pi();
-    await this.harness.root({ agent: { modelTools: [this.#codemode!], ...(options.instructions ? { instructions: options.instructions } : {}) } });
+    const kv = this.ctx.storage.kv, named = kv.get("begun") ? undefined : await this.#directory().begin(this.#id(), (text.trim().split("\n")[0] ?? "").slice(0, 80));
+    if (named === null) return { refused: NO_TIME };
+    await this.#open(options.instructions);
     await this.#jobs.ensureExpiry();
+    if (named) {
+      kv.put("begun", true);
+      await this.tell([{ sessionUpdate: "session_info_update", title: named.title, updatedAt: new Date(named.updatedAt).toISOString() }]);
+    }
     const newest = await this.#newestEntry(); // read first: a quick run is over before anyone could watch it
-    const receipt = await this.harness.submit(text, { operationId: options.operationId, whenBusy: options.steer ? "steer" : "followUp" });
+    // Before Pi has the prompt, because Pi continues by itself after a crash, and then somebody has to accompany it.
+    if (kv.get("activeSince") === undefined) { kv.put("activeSince", Date.now()); if (kv.get("activeFrom") === undefined) kv.put("activeFrom", newest); }
+    let receipt;
+    try {
+      receipt = await this.harness.submit(text, { operationId: options.operationId, whenBusy: options.steer ? "steer" : "followUp",
+        ...(options.blocks ? { entry: { kind: PROMPT_ENTRY, data: { prompt: options.blocks } as never } } : {}) });
+    } catch (error) { void this.#rest(); throw error; }
     this.#follow(newest);
     return { operationId: receipt.operationId, ...(bytes > this.limits.warnBytes ? { warning: "This session is large. Start a new one soon." } : {}) };
   }
 
+  #fits(text: string) { return text.trim() !== "" && text.length <= this.limits.promptChars; }
+  #size() { return `A prompt has 1 to ${this.limits.promptChars} characters`; }
+
+  /** Pi creates the conversation at its first use, so everything that uses it comes through here. */
+  async #open(instructions?: string) {
+    await this.lifecycle.start();
+    await this.harness.pi();
+    await this.harness.root({ agent: { modelTools: [this.#codemode!], ...(instructions ? { instructions } : {}) } });
+  }
+  #inOrder<T>(work: () => Promise<T>): Promise<T> {
+    const result = this.#order.then(work);
+    this.#order = result.catch(() => {});
+    return result;
+  }
+
+  // Calls from an ACP connection. It checked that the session exists before it subscribed.
+
+  /** Tell this client everything from now on, after the whole history if it wants that. `false` if it is gone. */
+  async subscribe(client: string, replay: boolean): Promise<boolean> {
+    if (this.#erasing) return false;
+    await this.#open();
+    await this.#jobs.ensureExpiry(DIRECTORY_LIMITS.unusedMs);
+    return this.#subscribers.add(client, replay ? 0 : await this.#newestEntry(), replay);
+  }
+  unsubscribe(client: string) { this.#subscribers.remove(client); }
+
+  /**
+   * Returns when the prompt is in the conversation, which may be only after the current round of work. Can be repeated with
+   * the same key at any time, also after a restart: Pi keeps the key as long as the conversation. If the client has `stopped` the
+   * work since it sent the prompt, it is only looked up.
+   */
+  async insert(text: string, options: { key: string; client: string; stopped?: boolean; blocks?: ContentBlock[] }): Promise<Insertion> {
+    const operationId = `acp:${options.key}`;
+    if (this.#erasing) return { refused: NO_TIME };
+    if (!this.#fits(text)) return { refused: this.#size() };
+    const refused = await this.#inOrder(async () => {
+      // A deleted session is empty, and must stay so.
+      if (!this.#exists() && !(await this.#directory().get(this.#id()))) return { refused: NO_TIME };
+      if (!this.#subscribers.names.includes(options.client)) return { unwatched: true as const };
+      await this.#open();
+      if (options.stopped || await this.#submission(operationId)) return undefined;
+      try {
+        const result = await this.#admit(text, { operationId, steer: true, ...(options.blocks ? { blocks: options.blocks } : {}) });
+        return "refused" in result ? result : undefined;
+      } catch (error) {
+        if (await this.#submission(operationId)) return undefined;
+        console.error("prompt", error); // nobody has it, so this is not an unknown outcome
+        return { refused: "Skymote failed before it took this prompt" };
+      }
+    });
+    if (refused) return refused;
+    for (;;) {
+      const change = this.#change.promise, record = await this.#submission(operationId);
+      if (record?.entry !== undefined) return { messageId: messageOf(Number(record.entry)) };
+      if (record?.status !== "queued") return { cancelled: true };
+      await change;
+    }
+  }
+  async #submission(operationId: string) { return (await this.harness.storage()).submissionByRequest(ROOT_CONVERSATION_ID, operationId, BACKGROUND_CONTEXT); }
+
+  /** Whether there was ever a prompt, without creating anything. */
+  #exists() { return this.ctx.storage.kv.get("begun") !== undefined || this.ctx.storage.kv.get("activeSince") !== undefined; }
+
+  /** Stop the work and drop the prompts that came before this and still wait. */
+  cancel(): Promise<void> { return this.#inOrder(async () => { if (!this.#exists()) return; await this.lifecycle.start(); if (this.#following) await this.abort(); }); }
+
+  /** Stop the work, and tell this client nothing after its end. */
+  async close(client: string): Promise<void> {
+    const { version } = this.#state;
+    await this.cancel();
+    // Others may have given it new work already, which is not waited for.
+    while (this.#following && this.#state.update.state !== "idle" && (this.#state.stopped?.version ?? 0) <= version) await this.#change.promise;
+    await withDeadline(this.limits.abortMs, undefined, "last updates", () => this.#subscribers.settled(client)).catch((error) => console.error("close", error));
+    this.unsubscribe(client);
+  }
+
+  /** Something that is not part of the conversation. */
+  async tell(updates: SessionUpdate[]): Promise<void> {
+    await Promise.all(this.#subscribers.names.map((name) => this.env.CONNECTION.getByName(name).deliver(this.#id(), updates).catch((error) => { console.error("tell", error); })));
+  }
+
   /** Newest entries before `before`, in reading order. */
   async entries(before?: number): Promise<{ entries: Entry[]; busy: boolean; before?: number }> {
-    await this.lifecycle.start();
+    await this.#open();
     const page = await this.harness.session().entries(before === undefined ? {} : { maxEntryId: (before - 1) as never }, 50);
     const records = [...page.items].reverse(), first = Number(records[0]?.id ?? 0);
     return { entries: entriesOf(records), busy: await this.harness.session().busy(), ...(page.items.length === 50 && first > 1 ? { before: first } : {}) };
   }
 
-  async abort() { await this.lifecycle.start(); await this.harness.abort(); }
+  async abort() { await this.#open(); await this.harness.abort(); }
 
   /**
    * Stop everything and delete all data. Can be repeated after a crash at any point; the directory does that. A step
@@ -124,6 +248,9 @@ export class Session extends DurableObject<Env> {
     const step = (what: string, work: () => Promise<unknown>) => withDeadline(this.limits.abortMs, undefined, what, work).catch((error) => console.error(`erase: ${what}`, error));
     await step("abort", () => this.abort());
     await step("follow", async () => this.#following);
+    const clients = this.#subscribers.names;
+    await step("last updates", () => this.#subscribers.settled());
+    await step("clients", () => Promise.allSettled(clients.map((name) => this.env.CONNECTION.getByName(name).ended(this.#id()))));
     await step("sandboxes", async () => { const left = await this.sandboxes.destroyAll(); if (left.length) console.error("erase: sandboxes left to their machine", left.length); });
     for (const socket of this.ctx.getWebSockets()) socket.close(1000, "deleted");
     await step("alarms", () => this.lifecycle.disableAlarms());
@@ -142,45 +269,108 @@ export class Session extends DurableObject<Env> {
     return new Response(null, { status: 101, webSocket: client });
   }
 
+  /** The object has started. What an earlier one began is continued. */
+  #started() {
+    const kv = this.ctx.storage.kv, from = kv.get<number>("activeFrom"), ended = kv.get<StateUpdate>("ended");
+    if (kv.get("activeSince") !== undefined) return this.#follow();
+    if (from !== undefined) {
+      if (ended) this.#state = { version: this.#state.version + 1, update: ended };
+      this.#subscribers.restore(from);
+    }
+    void this.#rest();
+  }
+  /** Nothing is accompanied now. If something still waits, go on; otherwise deliver the end of the last run, and only then forget it. */
+  async #rest() {
+    const busy = () => this.#following !== undefined || this.#erasing, kv = this.ctx.storage.kv;
+    try {
+      const waits = await this.#inOrder(async () => { // no prompt can come in between
+        if (busy()) return true;
+        if ((await this.harness.pending()).length) { this.#follow(); return true; }
+        kv.delete("activeSince");
+        return false;
+      });
+      if (waits || kv.get("activeFrom") === undefined) return;
+      await this.#subscribers.settled();
+      if (busy() || kv.get("activeSince") !== undefined) return;
+      kv.delete("activeFrom"); kv.delete("ended");
+      await this.#jobs.told();
+    } catch (error) { console.error("rest", error); }
+  }
   /** Accompany the current run: limit its time, send events, and report its use at the end. Continues after a restart. */
   #follow(newest?: number) {
     if (this.#following || this.#erasing) return;
+    this.#becomes({ state: "running" });
     this.#following = this.#run(newest).catch((error) => console.error("follow", error)).finally(() => {
       this.#following = undefined;
-      if (this.#erasing) return;
-      // A prompt that arrived while the last run was being reported.
-      void this.harness.pending().then((p) => { if (p.length) this.#follow(); }, () => {});
+      if (this.#state.update.state === "running") this.#becomes({ state: "idle", stopReason: "error", error: { code: -32603, message: "The session lost track of its work" } });
+      void this.#rest();
     });
   }
+  #becomes(update: StateUpdate) { this.#state = { ...this.#state, version: this.#state.version + 1, update }; this.#changed(); }
+  /** The user stopped the work, but there is already another prompt. */
+  #stoppedOnly() {
+    const { version } = this.#state;
+    this.#state = { version: version + 2, update: { state: "running" }, stopped: { version: version + 1, update: { state: "idle", stopReason: "cancelled" } } };
+    this.#changed(); this.#send({ type: "idle", reason: "aborted" });
+  }
+  #changed() { this.#change.resolve(); this.#change = Promise.withResolvers<void>(); this.#subscribers.wake(); }
   async #run(newest?: number) {
-    const kv = this.ctx.storage.kv, since = kv.get<number>("activeSince") ?? Date.now();
+    const kv = this.ctx.storage.kv;
+    let since = kv.get<number>("activeSince") ?? Date.now();
     kv.put("activeSince", since);
+    // What all clients certainly have. After a crash they are told everything since then again.
+    const from = kv.get<number>("activeFrom") ?? newest ?? await this.#newestEntry();
+    kv.put("activeFrom", from); kv.delete("ended");
+    this.#subscribers.restore(from);
+    await this.#jobs.ensureTold(); // Pi's own job ends before this does
+    let failure: RunFailure | undefined;
     let reason: string | undefined, timer: ReturnType<typeof setTimeout> | undefined;
     let watch: Awaited<ReturnType<ReturnType<PiHarness["session"]>["watch"]>> | undefined;
     try {
       this.sandboxes.prepare(); // the model needs longer than the connection
       const allowance = (await this.#directory().allowance(this.#id())) - (Date.now() - since);
-      timer = setTimeout(() => { reason = "active_time"; this.#timeUp = true; void this.harness.abort().catch(() => {}); }, Math.max(0, allowance));
+      timer = setTimeout(() => { this.#timeUp = true; void this.harness.abort().catch(() => {}); }, Math.max(0, allowance));
       watch = await this.harness.session().watch();
-      const feed = new EventFeed(newest ?? Number(watch.value.entries.at(-1)?.id ?? 0));
-      for (const event of feed.next(watch.value)) this.#send(event);
-      watch.start(async (call) => { if (call.kind === "value") for (const event of feed.next(call.value)) this.#send(event); });
-      for (let next; (next = (await this.harness.pending())[0]); ) {
-        const result = await this.harness.wait(next.operationId);
-        if (result.status !== "done") reason ??= result.reason;
-      }
-      const live = await (await this.harness.pi()).snapshot(LiveDoc, ROOT_CONVERSATION_ID, BACKGROUND_CONTEXT);
-      if (live?.runFailure) reason ??= live.runFailure.reason;
-      for (const event of feed.next(watch.value)) this.#send(event);
+      const view = watch;
+      const see = (view: ConversationView) => { this.#view = view; this.#changed(); for (const event of feed.next(view)) this.#send(event); };
+      const feed = new EventFeed(newest ?? Number(view.value.entries.at(-1)?.id ?? 0));
+      see(view.value);
+      view.start(async (call) => { if (call.kind === "value") see(call.value); });
+      do {
+        reason = undefined;
+        for (let next; (next = (await this.harness.pending())[0]); ) {
+          const result = await this.harness.wait(next.operationId);
+          if (result.status !== "done") reason ??= result.reason;
+          // What waited was dropped with the stopped work, so whatever is there now came later.
+          if (result.status !== "done" && result.reason === "aborted" && !this.#timeUp && (await this.harness.pending()).length) { see(view.value); this.#stoppedOnly(); reason = undefined; }
+        }
+        const live = await (await this.harness.pi()).snapshot(LiveDoc, ROOT_CONVERSATION_ID, BACKGROUND_CONTEXT);
+        failure = live?.runFailure;
+        if (failure) reason ??= failure.reason;
+        if (this.#timeUp) reason = "active_time";
+        see(view.value);
+        const now = Date.now();
+        await this.#directory().used(this.#id(), now - since, this.ctx.storage.sql.databaseSize);
+        kv.put("activeSince", since = now);
+        // In order with the prompts, so that none can come between the last look and the end.
+      } while (!(await this.#inOrder(async () => {
+        if ((await this.harness.pending()).length === 0) return this.#end(reason, failure);
+        if (failure?.reason === "aborted") this.#stoppedOnly();
+        return false;
+      })));
     } finally {
       clearTimeout(timer);
       this.sandboxes.release();
       await watch?.stop();
     }
-    await this.#directory().used(this.#id(), Date.now() - since, this.ctx.storage.sql.databaseSize);
-    kv.delete("activeSince");
+  }
+  #end(reason: string | undefined, failure: RunFailure | undefined): true {
+    const kv = this.ctx.storage.kv, update = { state: "idle", ...stopOf(failure, this.#timeUp, this.#view) } as StateUpdate;
+    kv.put("ended", update); kv.delete("activeSince");
+    this.#becomes(update);
     this.#timeUp = false; // from here on the directory refuses, until there is time again
     this.#send({ type: "idle", ...(reason === undefined ? {} : { reason }) });
+    return true;
   }
   async #newestEntry() { return Number((await this.harness.session().entries({}, 1)).items[0]?.id ?? 0); }
   #send(event: SessionEvent) { const text = JSON.stringify(event); for (const socket of this.ctx.getWebSockets()) try { socket.send(text); } catch { /* it is closing */ } }
@@ -239,4 +429,17 @@ export class Session extends DurableObject<Env> {
   #user() { return this.ctx.id.name!.slice(0, this.ctx.id.name!.lastIndexOf("/")); }
   #id() { return this.ctx.id.name!.slice(this.ctx.id.name!.lastIndexOf("/") + 1); }
   #directory() { return this.env.DIRECTORY.getByName(this.#user()); }
+}
+
+/** Why the last run ended. */
+function stopOf(failure: RunFailure | undefined, timeUp: boolean, view: ConversationView | undefined) {
+  const failed = (message: string) => ({ stopReason: "error" as const, error: { code: -32603, message } });
+  if (timeUp) return failed("The active time of this session or of today is used up");
+  if (!failure) {
+    const last = view?.entries.at(-1)?.model?.at(-1);
+    return { stopReason: last?.role === "assistant" && last.stopReason === "length" ? "max_tokens" as const : "end_turn" as const };
+  }
+  if (failure.reason === "aborted") return { stopReason: "cancelled" as const };
+  if (failure.reason === "turn_limit") return { stopReason: "max_turn_requests" as const };
+  return failed(failure.detail ? `${failure.reason}: ${failure.detail}` : failure.reason);
 }

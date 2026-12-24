@@ -1,8 +1,9 @@
 // The real Session and Directory with a scripted model, small limits and crashes on request. Never deployed.
-import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { fauxAssistantMessage, fauxProvider, fauxText, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import type { Provider } from "@earendil-works/pi-ai/models";
 import type { Pool, SandboxProvider } from "@skymote/sandbox";
 import { memoryProvider } from "@skymote/sandbox/memory";
+import { Connection as RealConnection } from "../../src/acp/connection.ts";
 import { Directory as RealDirectory } from "../../src/directory.ts";
 import type { Env } from "../../src/env.ts";
 import { Session as RealSession, SESSION_LIMITS } from "../../src/session.ts";
@@ -32,6 +33,8 @@ export class Session extends RealSession {
       const call = (code: string) => fauxAssistantMessage([fauxToolCall("codemode", { code })], { stopReason: "toolUse" });
       if (last.role === "user" && /summar/i.test(read(last)) && !read(last).startsWith("RUN")) return fauxAssistantMessage([fauxText("SHORT VERSION")]);
       if (read(last).startsWith("CONTEXT")) return fauxAssistantMessage([fauxText(JSON.stringify({ chars: messages.reduce((n, m) => n + JSON.stringify(m.content).length, 0), short: messages.some((m) => JSON.stringify(m.content).includes("SHORT VERSION")), first: messages.some((m) => JSON.stringify(m.content).includes("FIRST")), tools: messages.flatMap((m) => "toolsAdded" in m ? (m.toolsAdded ?? []).map((t) => t.name) : []) }))]);
+      if (read(last) === "FAIL") return fauxAssistantMessage([], { stopReason: "error", errorMessage: "the model is gone" });
+      if (read(last) === "THINK") return fauxAssistantMessage([fauxThinking("hmm"), fauxText("thought")]);
       if (read(user) === "LOOP") return call("return 1");
       if (read(last) === "TOOLS") return fauxAssistantMessage([fauxText(JSON.stringify(messages.flatMap((m) => "toolsAdded" in m ? (m.toolsAdded ?? []).map((t) => t.name) : [])))]);
       if (last.role === "user" && read(last).startsWith("RUN\n")) return call(read(last).slice(4));
@@ -48,6 +51,11 @@ export class Session extends RealSession {
   }
   readonly #boot = crypto.randomUUID();
   boot() { return this.#boot; }
+  // Failures on request. They are over after a restart.
+  #fail = "";
+  failAt(point: string) { this.#fail = point; }
+  override async insert(...args: Parameters<RealSession["insert"]>) { if (this.#fail === "insert") throw new Error("insert fails"); return super.insert(...args); }
+  subscribers() { return this.ctx.storage.kv.get("subscribers") ?? []; }
   holdTimer() { setTimeout(() => {}, 60_000); }
   restart() { setTimeout(() => this.ctx.abort("restart"), 0); }
   /** What is stored, without starting anything. */
@@ -78,13 +86,27 @@ export class Directory extends RealDirectory {
   async age(id: string, ms: number) { this.ctx.storage.sql.exec("UPDATE sessions SET updated_at = updated_at - ? WHERE id = ?", ms, id); return this.expire(id); }
 }
 
+/** The newest one. A test opens them one after the other. */
+let connection = "";
+export class Connection extends RealConnection {
+  readonly #boot = crypto.randomUUID();
+  boot() { return this.#boot; }
+  static #broken = false;
+  break(broken: boolean) { Connection.#broken = broken; }
+  override async deliver(...args: Parameters<RealConnection["deliver"]>) { if (Connection.#broken) throw new Error("delivery fails"); return super.deliver(...args); }
+  override fetch() { connection = this.ctx.id.name!; return super.fetch(); }
+  /** What a delivery to a client that left finds. */
+  async stored() { return (await this.ctx.storage.list()).size; }
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url), [root, target, name, method] = url.pathname.split("/").slice(1);
     if (root !== "test") return worker.fetch(request, env);
     const args = await request.json() as unknown[];
     if (target === "skill") { for (const [path, text] of Object.entries(args[0] as Record<string, string>)) await env.SKILLS.put(`${name}/${path}`, text); return Response.json(null); }
-    const stub = (target === "directory" ? env.DIRECTORY.getByName(env.OWNER) : env.SESSION.getByName(`${env.OWNER}/${name}`)) as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
+    if (target === "connection" && method === "name") return Response.json(connection);
+    const stub = (target === "connection" ? env.CONNECTION.getByName(decodeURIComponent(name!)) : target === "directory" ? env.DIRECTORY.getByName(env.OWNER) : env.SESSION.getByName(`${env.OWNER}/${name}`)) as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
     try { return Response.json((await stub[method!]!(...args)) ?? null); } catch (error) { return Response.json({ crash: String(error) }); }
   },
 } satisfies ExportedHandler<Env>;

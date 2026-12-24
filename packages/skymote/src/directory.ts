@@ -14,7 +14,8 @@ export class Directory extends DurableObject<Env> {
   protected budgets(): unknown { return this.env.BUDGETS; }
   protected get spending() { return (this.#spending ??= new Spending(this.ctx.storage, () => this.budgets())); }
 
-  create(title: string) { return this.list.create(title); }
+  create(title?: string) { return this.list.create(title); }
+  begin(id: string, title: string) { return this.list.begin(id, title) ?? null; }
   get(id: string) { return this.list.get(id) ?? null; }
   page(after?: string) { return this.list.page(after); }
   rename(id: string, title: string) { this.list.rename(id, title); }

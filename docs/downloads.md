@@ -62,6 +62,10 @@ another repository on `github.com`, as after a rename. Its address is rewritten 
 of 17 s for the same small project. HTTP decides where a message ends, because Firecracker's vsock cannot close
 one direction only. When the guest's side ends, all is closed; when the other side ends, the rest is delivered first.
 
+**npm's own limit.** npm looks up as many packages at once as there are processors, minus one: here one after the other. Express with 300
+packages was not installed after 240 s. The same slowness appears on Hawk without the gateway if npm sees two processors (132 instead of
+68 s). The sandbox's image changes two lines of npm, so that it looks up 12 at once.
+
 **Lifetime.** Connections are served only while a command runs in the sandbox, and are closed when its last command ends, is stopped or
 times out. They belong to one start of the virtual machine. They never count as use, so they do not keep it alive. The runner
 opens each of the 16 again at most once a second, and after a growing pause if the guest closes it unused.

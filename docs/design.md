@@ -229,7 +229,8 @@ If a layer cannot be applied, the machine does not start. The runner treats ever
 times are limited, and a guest that does not follow the protocol is ended. The runner never mounts a sandbox's disk.
 
 - The owner of the machine sets limits in its NixOS configuration. A request can only ask for less.
-- **No network at all in sandboxes for now.** `npm install` and `git clone` do not work. A proxy for named domains may come later.
+- **No network in sandboxes.** The machine's owner can allow two kinds of downloads: public npm packages and public GitHub repositories.
+  They go through a read-only gateway, see [downloads](downloads.md). A sandbox with downloads must not hold secrets.
 - Tools come from a read-only image that we build: bash, git, node, python, gcc and more.
 - Background processes end with their command.
 - When a limit stops a command, the result says which one.

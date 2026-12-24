@@ -41,6 +41,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             try:
                 while True: self.wfile.write(b"x"); self.wfile.flush(); time.sleep(0.5)
             except OSError: print("drip ended", flush=True); self.close_connection = True; return
+        if path == "/silent": print("silent", flush=True); time.sleep(50); self.close_connection = True; return
         if path == "/big":
             self.send_response(200); self.send_header("Content-Length", str(200 << 20)); self.end_headers()
             try:

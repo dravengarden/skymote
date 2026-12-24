@@ -1187,6 +1187,7 @@ name = "skymote-fetch"
 version = "0.1.0"
 dependencies = [
  "httparse",
+ "libc",
  "rustls",
 ]
 

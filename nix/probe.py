@@ -15,6 +15,15 @@ def peer(path): # like the socket of another sandbox, once its name is known
     s = socket.socket(socket.AF_UNIX); s.bind(path); s.listen(); return unix(path)
 def unix(path):
     s = socket.socket(socket.AF_UNIX); s.connect(path); return "connected"
+def signal_parent():
+    if parent == 0: raise PermissionError("it cannot see its parent") # and 0 would mean this program itself
+    os.kill(parent, 0); return "sent"
+def signal_others(): # one by one, because the kernel reports success for all together even if each was refused
+    for pid in range(1, 5000):
+        if pid == os.getpid(): continue
+        try: os.kill(pid, 0); return f"sent to {pid}"
+        except OSError: pass
+    raise PermissionError("none")
 import time
 for _ in range(50): # the runner may still be starting
     try: connect("127.0.0.1", 8390)
@@ -27,7 +36,7 @@ out = {
     "lan": attempt(lambda: connect("192.168.1.2", 22)), "lan7844": attempt(lambda: connect("192.168.1.2", 7844)), "edge": attempt(lambda: connect("198.41.192.167", 7844)),
     "udp": attempt(lambda: udp("192.168.1.2")), "dbus": attempt(lambda: unix("/run/dbus/system_bus_socket")), "abstract": attempt(lambda: unix("\0probe")), "bind": attempt(lambda: socket.create_server(("127.0.0.1", 5555)) and "bound"),
     "shadow": attempt(lambda: open("/etc/shadow").read()), "home": attempt(lambda: os.listdir("/home")), "boxes": attempt(lambda: os.listdir(boxes)), "state": attempt(lambda: open("/var/lib/skymote-runner/x", "w")), "keys": attempt(lambda: open("/run/skymote-keys/keys.json").read()),
-    "system": attempt(lambda: os.listdir("/run/current-system")), "signal": attempt(lambda: os.kill(parent, 0) or "sent"), "memory": attempt(lambda: open(f"/proc/{parent}/mem", "rb")), "environ": attempt(lambda: open(f"/proc/{parent}/environ", "rb").read()),
+    "system": attempt(lambda: os.listdir("/run/current-system")), "signal": attempt(signal_parent), "others": attempt(signal_others), "memory": attempt(lambda: open(f"/proc/{parent}/mem", "rb")), "environ": attempt(lambda: open(f"/proc/{parent}/environ", "rb").read()),
     "vda": attempt(lambda: open("/dev/vda", "rb")), "uid0": attempt(lambda: os.setuid(0) or "root"), "tmp": attempt(lambda: open("/tmp/x", "w")),
     "web": attempt(lambda: connect("127.0.0.53", 443)), "webname": attempt(lambda: connect("github.com", 443)), "dns": attempt(lambda: socket.getaddrinfo("registry.npmjs.org", 443) and "found"),
     "outlet": attempt(lambda: unix("/run/skymote-outlet/npm")), "fetchsocket": attempt(lambda: unix("/run/skymote-fetch/socket")),

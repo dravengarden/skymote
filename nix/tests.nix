@@ -51,7 +51,7 @@ let
 in pkgs.testers.runNixOSTest {
   name = "skymote-machine";
   nodes.machine = { ... }: { imports = [ common ]; services.skymote-runner.tunnel.enable = true; };
-  nodes.off = { ... }: { imports = [ common ]; services.skymote-runner.downloads.enable = false; };
+  nodes.off = { ... }: { imports = [ common ]; specialisation.closed.configuration.services.skymote-runner.downloads.enable = pkgs.lib.mkForce false; };
   nodes.probed = { ... }: {
     imports = [ common ];
     services.skymote-runner = { downloads.fetch = pkgs.lib.mkForce "${fetchProbe}"; firecracker = pkgs.lib.mkForce "${probe}/bin/cloudflared"; tunnel.enable = true; };
@@ -81,12 +81,18 @@ in pkgs.testers.runNixOSTest {
     with subtest("downloads: an open one does not keep a virtual machine, and ends with its command"):
         machine.wait_until_succeeds("! pgrep skymote-fetch", timeout=15); machine.wait_until_succeeds("! pgrep firecracker", timeout=25)
 
+    with subtest("downloads: closing them in an emergency leaves the runner alone"):
+        before = machine.succeed("systemctl show -P MainPID skymote-runner"); machine.succeed("systemctl stop skymote-fetch.socket"); assert machine.succeed("systemctl show -P MainPID skymote-runner") == before
+        node(machine, "downloads-closed"); machine.succeed("systemctl start skymote-fetch.socket")
+
     with subtest("downloads: programs that restart are found again, and the count is kept"):
         machine.succeed("systemctl restart skymote-outlet-npm.service skymote-outlet-git.service skymote-runner.service"); machine.wait_for_open_port(8390)
         node(machine, "downloads-kept")
 
     with subtest("downloads: turned off, there is no way at all"):
-        node(off, "downloads-off"); off.fail("ls -d /run/skymote-fetch /run/skymote-outlet"); off.fail("systemctl list-unit-files | grep -E 'skymote-(fetch|outlet)'")
+        off.succeed("test -S /run/skymote-fetch/socket && test -S /run/skymote-outlet/npm")
+        off.succeed("/run/current-system/specialisation/closed/bin/switch-to-configuration test"); off.wait_for_open_port(8390)
+        node(off, "downloads-off"); off.succeed('test -z "$(find /run/skymote-fetch /run/skymote-outlet -type s 2>/dev/null)"'); off.fail("systemctl list-unit-files | grep -E 'skymote-(fetch|outlet)'")
 
     with subtest("the real cloudflared works with its rules"):
         said = machine.wait_until_succeeds("journalctl -u skymote-tunnel -o cat | grep -i -E 'dial|unreachable|timeout' && journalctl -u skymote-tunnel -o cat", timeout=60); print(said[-4000:])
@@ -146,9 +152,13 @@ in pkgs.testers.runNixOSTest {
 
     with subtest("a fetch program that was taken over reaches only the outlets"):
         base = json.loads(probed.succeed("timeout 8 ${fetchProbe} /run/skymote-outlet/npm || true").split("PROBE ", 1)[1].splitlines()[0]); print(base)
-        for name in ("web", "webname", "outlet", "fetchsocket", "dns"): assert not base[name].startswith("DENIED"), f"{name}: {base[name]}"
+        for name in ("web", "webname", "outlet", "fetchsocket", "dns", "others"): assert not base[name].startswith("DENIED"), f"{name}: {base[name]}"
+        # The two runs without rules have reached the socket too. Each connection started a program that stays, and none may see another.
         probed.succeed("${pkgs.python3}/bin/python3 -c 'import socket; s = socket.socket(socket.AF_UNIX); s.connect(\"/run/skymote-fetch/socket\"); s.close()'")
-        denied(probed.wait_until_succeeds("journalctl -u 'skymote-fetch@*' -o cat | grep PROBE"), {"outlet"})
+        alive = "systemctl list-units 'skymote-fetch@*' --state=active --no-legend | wc -l"
+        said = "journalctl -u 'skymote-fetch@*' -o cat | grep PROBE"
+        lines = probed.wait_until_succeeds(f"test $({alive}) -ge 2 && test $({said} | wc -l) = $({alive}) && {said}", timeout=60).strip().splitlines()
+        for line in lines: denied(line, {"outlet"})
 
     with subtest("a tunnel that was taken over reaches only the runner"):
         denied(probed.wait_until_succeeds("journalctl -u skymote-tunnel -o cat | grep PROBE"), {"runner"})

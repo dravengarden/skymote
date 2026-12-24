@@ -136,7 +136,10 @@ if (only === "downloads") {
     for (const path of ["/a/new.git/info/refs?service=git-receive-pack", "/a/new/archive/main.zip", "/login"]) assert.match((await sh(get(path, "git"))).stdout, /^403 /, path);
     for (const text of ["GET /tiny HTTP/1.1\nContent-Length: 40\n\nGET /-/whoami HTTP/1.1\nAuthorization: x\n\n", "GET https://github.com/x HTTP/1.1\n\n", "GET /tiny HTTP/1.1\nTransfer-Encoding: chunked\nContent-Length: 5\n\n0\n\nX", "CONNECT github.com:443 HTTP/1.1\n\n", "GET /tiny HTTP/1.0\n\n", "GET /tiny\n\n"]) assert.match((await sh(rawRequest(text))).stdout, /^1 b'HTTP\/1.1 40[03]/, text);
     assert.match((await sh(rawRequest("GET /tiny HTTP/1.1\nAuthorization: Bearer stolen\nCookie: a\nX-Data: secret\nHost: evil\n\nGET /tiny HTTP/1.1\nConnection: close\n\n"))).stdout, /^2 b'HTTP\/1.1 200/);
-    assert.match((await sh(rawRequest("POST /a/new/git-upload-pack HTTP/1.1\nContent-Length: 2000000\n\n" + "x".repeat(10), "git"))).stdout, /^0 /);
+    const post = (size: number) => sh(`python3 -c "
+import http.client
+c=http.client.HTTPConnection('git.sandbox'); c.request('POST','/a/new/git-upload-pack',b'x'*${size}); print(c.getresponse().status)"`);
+    assert.equal((await post(1024 * 1024 + 1)).stdout, "413\n"); assert.equal((await post(1024 * 1024)).stdout, "200\n");
     for (const to of ["10.9.9.9/443", "127.0.0.1/443", "127.0.0.53/53", "10.0.2.2/22"]) assert.notEqual((await sh(`echo > /dev/tcp/${to}`)).exitCode, 0, to);
     // What came out at the other end.
     const { execSync } = await import("node:child_process"); const seen = execSync("journalctl -u upstream -o cat", { encoding: "utf8" }).split("\n").filter((l) => l.startsWith("{")).map((l) => JSON.parse(l)); assert.ok(seen.length > 20);
@@ -153,6 +156,23 @@ while time.time()<end:
 print(n)"`, timeoutMs: 60_000 }, signal); await new Promise((r) => setTimeout(r, 2000)); const t = Date.now();
     assert.match((await p.run(good, id(), { command: get("/tiny"), timeoutMs: 20_000 }, signal)).stdout, /^200 /); console.log(`meanwhile: ${Date.now() - t} ms`); assert.ok(Date.now() - t < 6000); console.log((await noise).stdout); await p.destroy(bad, signal); await p.destroy(good, signal);
   });
+  test("a request nobody waits for any more ends, also if npm says nothing", async () => {
+    const { execSync } = await import("node:child_process"), running = () => Number(execSync("pgrep -c -f '[s]kymote-fetch /run' || true", { encoding: "utf8" })), p = make(), k = id(); await p.open(k, signal);
+    const waiting = p.run(k, id(), { command: `for i in 1 2 3 4 5; do (${get("/silent")}) & done; sleep 4; echo up`, timeoutMs: 20_000 }, signal); await new Promise((r) => setTimeout(r, 3500)); assert.ok(running() >= 5, String(running()));
+    await waiting; await new Promise((r) => setTimeout(r, 2000)); assert.equal(running(), 0); await p.destroy(k, signal);
+  });
+  test("three hostile sandboxes that hold all their connections do not slow down a fourth", async () => {
+    const p = make(), bad = [id(), id(), id()], good = id(); await Promise.all([...bad, good].map((k) => p.open(k, signal)));
+    const noise = bad.map((k) => p.run(k, id(), { command: `python3 -c "
+import socket,time
+all=[socket.create_connection(('npm.sandbox',80)) for _ in range(40)]
+for b in b'GET /tiny HTTP/1.1':
+  for s in all:
+    try: s.sendall(bytes([b]))
+    except OSError: pass
+  time.sleep(1)"`, timeoutMs: 60_000 }, signal)); await new Promise((r) => setTimeout(r, 6000)); const t = Date.now();
+    assert.match((await p.run(good, id(), { command: get("/tiny"), timeoutMs: 20_000 }, signal)).stdout, /^200 /); console.log(`beside three: ${Date.now() - t} ms`); assert.ok(Date.now() - t < 5000); await Promise.all(noise); await Promise.all([...bad, good].map((k) => p.destroy(k, signal)));
+  });
   test("a sandbox's limit holds, also after its machine has ended", async () => {
     const p = make(); await p.open("limited", signal); const go = async (c: string) => (await p.run("limited", id(), { command: c, timeoutMs: 60_000 }, signal)).stdout;
     assert.match(await go(get("/big")), /^ERROR IncompleteRead/); assert.match(await go(get("/tiny")), /^403 This sandbox has used up its downloads/); assert.match(await go("echo fine"), /fine/);
@@ -162,3 +182,4 @@ print(n)"`, timeoutMs: 60_000 }, signal); await new Promise((r) => setTimeout(r,
 }
 if (only === "downloads-kept") test("kept", async () => { const p = make(); const go = async (k: string) => (await p.run(k, id(), { command: get("/tiny"), timeoutMs: 20_000 }, signal)).stdout; assert.match(await go("limited"), /^403 This sandbox/); await p.destroy("limited", signal); const k = id(); await p.open(k, signal); assert.match(await go(k), /^200 /); await p.destroy(k, signal); });
 if (only === "downloads-off") test("off", () => box(async (sh) => { assert.match((await sh(get("/tiny"))).stdout, /^ERROR URLError/); assert.equal((await sh("env | grep -c -E 'npm_config|GIT_'")).stdout, "0\n"); assert.notEqual((await sh("git clone https://github.com/a/new")).exitCode, 0); }));
+if (only === "downloads-closed") test("closed", () => box(async (sh) => { assert.match((await sh(get("/tiny"))).stdout, /^403 Downloads do not work/); }));

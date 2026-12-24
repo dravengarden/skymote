@@ -6,9 +6,10 @@ mod route;
 use http::Length;
 use route::{Route, Service, renamed, route};
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned, pki_types::{CertificateDer, ServerName, pem::PemObject}};
-use std::{io::{self, BufReader, Read, Write}, os::{fd::FromRawFd, unix::net::UnixStream}, path::PathBuf, sync::Arc, time::{Duration, Instant}};
+use std::{io::{self, BufRead, BufReader, Read, Write}, os::{fd::{AsRawFd, FromRawFd}, unix::net::UnixStream}, path::PathBuf, sync::{Arc, Mutex}, time::{Duration, Instant}};
 
 const SILENCE: Duration = Duration::from_secs(60);
+/// One request from its first byte to the last byte of the answer.
 const LONGEST: Duration = Duration::from_secs(300);
 const REQUEST_BODY: usize = 1024 * 1024;
 const ANSWER: u64 = 1024 * 1024 * 1024;
@@ -89,7 +90,6 @@ impl Fetcher {
 
     /// Answer one request. An error after the head was sent must end the connection: that is how the client notices.
     fn answer(&mut self, asked: &Asked, to: &mut UnixStream) -> Result<(u16, u64), Failure> {
-        let end = Instant::now() + LONGEST;
         // A connection that was used before may have been closed meanwhile. Every request only reads, so it can be repeated.
         let reused = self.open.take().and_then(|mut u| self.ask(&mut u, asked).ok().map(|head| (u, head)));
         let (mut upstream, head) = match reused { Some(both) => both, None => { let mut u = self.connect()?; let head = self.ask(&mut u, asked)?; (u, head) } };
@@ -115,7 +115,6 @@ impl Fetcher {
         http::body(&mut upstream, length, |piece| {
             size += piece.len() as u64;
             if size > ANSWER { return Err(http::bad("the answer is larger than 1 GiB")); }
-            if Instant::now() > end { return Err(http::bad("the answer took longer than 5 minutes")); }
             if matches!(length, Length::Known(_)) { to.write_all(piece) } else { http::chunk(to, piece) }
         })?;
         if matches!(length, Length::Chunked | Length::UntilClose) { to.write_all(b"0\r\n\r\n")?; }
@@ -124,9 +123,24 @@ impl Fetcher {
     }
 }
 
+/// When the request that is being worked on began.
+static BEGAN: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// End the process at once when the sandbox has gone or a request takes too long, whatever the main thread waits for.
+/// Otherwise requests that nobody wants any more would use up the machine's connections.
+fn watch(client: UnixStream) {
+    loop {
+        let mut poll = libc::pollfd { fd: client.as_raw_fd(), events: libc::POLLRDHUP, revents: 0 };
+        if unsafe { libc::poll(&raw mut poll, 1, 1000) } > 0 { std::process::exit(0); }
+        if BEGAN.lock().unwrap().is_some_and(|began| began.elapsed() > LONGEST) { println!("a request took longer than 5 minutes"); std::process::exit(1); }
+    }
+}
+
 fn serve(client: UnixStream, npm: PathBuf, git: PathBuf, authorities: PathBuf) -> io::Result<()> {
     client.set_read_timeout(Some(SILENCE))?;
     client.set_write_timeout(Some(SILENCE))?;
+    let watched = client.try_clone()?;
+    std::thread::spawn(move || watch(watched));
     let (mut from, mut to) = (BufReader::new(client.try_clone()?), client);
     let mut prefix = [0; PREFIX];
     from.read_exact(&mut prefix)?;
@@ -137,6 +151,8 @@ fn serve(client: UnixStream, npm: PathBuf, git: PathBuf, authorities: PathBuf) -
     let tls = ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider())).with_safe_default_protocol_versions().map_err(io::Error::other)?.with_root_certificates(roots).with_no_client_auth();
     let mut fetcher = Fetcher { service, host, outlet, tls: Arc::new(tls), open: None };
     loop {
+        from.fill_buf()?; // waits for the next request
+        *BEGAN.lock().unwrap() = Some(Instant::now());
         let asked = read(service, &mut from, &mut to);
         let (what, result) = match asked {
             Ok(None) => return Ok(()),
@@ -144,7 +160,7 @@ fn serve(client: UnixStream, npm: PathBuf, git: PathBuf, authorities: PathBuf) -
             Err(failure) => ("-".into(), Err(failure)),
         };
         match result {
-            Ok((status, size)) => println!("{sandbox} {host}{what} {status} {size}"),
+            Ok((status, size)) => { *BEGAN.lock().unwrap() = None; println!("{sandbox} {host}{what} {status} {size}"); }
             Err(Failure::Refused(status, why)) => {
                 println!("{sandbox} {host} {what} refused: {why}");
                 refuse(&mut to, status, why)?;

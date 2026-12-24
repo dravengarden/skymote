@@ -17,6 +17,8 @@ let
     image = { firecracker = cfg.firecracker; kernel = "${packages.guest-kernel}/vmlinux"; root = "${packages.guest-root}"; mkfs = "${pkgs.e2fsprogs}/bin/mkfs.ext4"; };
     inherit (cfg) limits;
   } // lib.optionalAttrs cfg.downloads.enable { downloads = "/run/skymote-fetch/socket"; });
+  # Each running sandbox has 16 connections. Twice as many, because the last ones may still be ending.
+  connections = (cfg.limits.running or 5) * 32;
   outlets = { npm = "registry.npmjs.org:443"; git = "github.com:443"; };
   hardened = {
     CapabilityBoundingSet = "";
@@ -88,8 +90,9 @@ in {
     systemd.services.skymote-runner = {
       description = "skymote sandboxes";
       wantedBy = [ "multi-user.target" ];
-      requires = [ "skymote-runner.socket" ] ++ lib.optional cfg.downloads.enable "skymote-fetch.socket";
-      wants = [ "skymote-keys.service" ];
+      requires = [ "skymote-runner.socket" ];
+      # Not required: sandboxes also work without downloads.
+      wants = [ "skymote-keys.service" ] ++ lib.optional cfg.downloads.enable "skymote-fetch.socket";
       after = [ "skymote-runner.socket" "skymote-keys.service" ] ++ lib.optional cfg.downloads.enable "skymote-fetch.socket";
       confinement = { enable = true; mode = "full-apivfs"; binSh = null; };
       serviceConfig = hardened // {
@@ -102,7 +105,7 @@ in {
         StateDirectoryMode = "0700";
         RuntimeDirectory = "skymote-runner";
         RuntimeDirectoryMode = "0700";
-        BindReadOnlyPaths = [ "/run/skymote-keys" ] ++ lib.optional cfg.downloads.enable "/run/skymote-fetch";
+        BindReadOnlyPaths = [ "/run/skymote-keys" ] ++ lib.optional cfg.downloads.enable "-/run/skymote-fetch";
         BindPaths = [ "/dev/kvm" ];
         DevicePolicy = "closed";
         DeviceAllow = [ "/dev/kvm rw" ];
@@ -182,11 +185,11 @@ in {
     systemd.sockets = {
       skymote-fetch = {
         wantedBy = [ "sockets.target" ];
-        socketConfig = { ListenStream = "/run/skymote-fetch/socket"; SocketMode = "0660"; SocketGroup = "skymote-runner"; Accept = true; MaxConnections = 64; TriggerLimitIntervalSec = 0; };
+        socketConfig = { ListenStream = "/run/skymote-fetch/socket"; SocketMode = "0660"; SocketGroup = "skymote-runner"; Accept = true; MaxConnections = connections; TriggerLimitIntervalSec = 0; RemoveOnStop = true; };
       };
     } // lib.mapAttrs' (name: address: lib.nameValuePair "skymote-outlet-${name}" {
       wantedBy = [ "sockets.target" ];
-      socketConfig = { ListenStream = "/run/skymote-outlet/${name}"; SocketMode = "0660"; SocketGroup = "skymote-fetch"; };
+      socketConfig = { ListenStream = "/run/skymote-outlet/${name}"; SocketMode = "0660"; SocketGroup = "skymote-fetch"; RemoveOnStop = true; };
     }) outlets;
 
     systemd.services = {
@@ -207,6 +210,7 @@ in {
           Slice = "skymote.slice";
           BindReadOnlyPaths = [ "/run/skymote-outlet" ];
           PrivateNetwork = true;
+          PrivatePIDs = true; # all these processes have one user, and could end each other
           PrivateDevices = true;
           PrivateTmp = false; # its /tmp would be on the disk of the host
           LimitFSIZE = 0; # it never writes a file
@@ -223,7 +227,7 @@ in {
       after = [ "skymote-outlet-${name}.socket" "network-online.target" ];
       wants = [ "network-online.target" ];
       serviceConfig = builtins.removeAttrs hardened [ "IPAddressDeny" ] // {
-        ExecStart = "${config.systemd.package}/lib/systemd/systemd-socket-proxyd --connections-max=64 --exit-idle-time=10min ${address}";
+        ExecStart = "${config.systemd.package}/lib/systemd/systemd-socket-proxyd --connections-max=${toString connections} --exit-idle-time=10min ${address}";
         DynamicUser = true;
         ProtectSystem = "strict";
         ProtectHome = true;

@@ -3,13 +3,11 @@
 use crate::{config::Config, vm};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, fs, path::{Path, PathBuf}, sync::{Arc, Mutex}, time::{Duration, SystemTime}};
-use tokio::{io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt}, net::UnixStream, sync::Semaphore, task::JoinSet, time::{Instant, sleep, sleep_until, timeout}};
+use tokio::{io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt}, net::UnixStream, task::JoinSet, time::{Instant, sleep, sleep_until, timeout}};
 
 const PORT: u32 = 2;
-/// Connections of one sandbox. npm opens 15.
+/// Connections of one sandbox. npm opens 15. They are its own: what others do cannot take them away.
 const PLACES: usize = 16;
-/// Connections of all sandboxes; systemd allows a few more.
-const IN_USE: usize = 48;
 /// Each connection starts a process, so a place can be used again only after this time.
 const PAUSE: Duration = Duration::from_secs(1);
 const LONGEST: Duration = Duration::from_secs(600);
@@ -42,7 +40,7 @@ impl Counter {
     }
 }
 
-pub struct Downloads { socket: PathBuf, limits: Count, per_day: u64, in_use: Semaphore, day: Mutex<Counter>, open: Mutex<HashMap<PathBuf, Open>> }
+pub struct Downloads { socket: PathBuf, limits: Count, per_day: u64, day: Mutex<Counter>, open: Mutex<HashMap<PathBuf, Open>> }
 struct Open { commands: usize, _places: JoinSet<()>, count: Arc<Mutex<Counter>> }
 
 /// A command is running. Dropped when it ends.
@@ -65,7 +63,7 @@ fn today() -> u64 { SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default().as_secs
 impl Downloads {
     pub fn new(socket: PathBuf, config: &Config) -> Arc<Self> {
         let l = &config.limits;
-        Arc::new(Self { socket, limits: Count { received: l.received_mib * MIB, sent: l.sent_mib * MIB, day: 0 }, per_day: l.received_mib_per_day * MIB, in_use: Semaphore::new(IN_USE),
+        Arc::new(Self { socket, limits: Count { received: l.received_mib * MIB, sent: l.sent_mib * MIB, day: 0 }, per_day: l.received_mib_per_day * MIB,
             day: Mutex::new(Counter::open(config.state_dir.join("downloads.json"))), open: Mutex::default() })
     }
 
@@ -93,7 +91,6 @@ impl Downloads {
     async fn connection(&self, id: &str, vm: &Path, count: &Mutex<Counter>) -> std::io::Result<()> {
         let mut guest = vm::connect(vm, PORT, Duration::from_millis(250)).await?;
         let service = guest.read_u8().await?; // waits until a program needs it
-        let _one = self.in_use.acquire().await.map_err(std::io::Error::other)?;
         if let Some(why) = self.used_up(count) { return refuse(&mut guest, why).await; }
         let mut fetch = match UnixStream::connect(&self.socket).await { Ok(fetch) => fetch, Err(e) => { eprintln!("downloads: {e}"); return refuse(&mut guest, "Downloads do not work on this machine now").await; } };
         fetch.write_all(format!("{}{id:0<40.40}", if service == b'n' { 'n' } else { 'g' }).as_bytes()).await?;
@@ -141,7 +138,7 @@ mod tests {
     fn counts_survive_a_restart_and_the_day_starts_again() {
         let dir = std::env::temp_dir().join(format!("skymote-count-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
-        let downloads = |day| Downloads { socket: "/x".into(), limits: Count { received: 100, sent: 10, day: 0 }, per_day: 150, in_use: Semaphore::new(1), day: Mutex::new(day), open: Mutex::default() };
+        let downloads = |day| Downloads { socket: "/x".into(), limits: Count { received: 100, sent: 10, day: 0 }, per_day: 150, day: Mutex::new(day), open: Mutex::default() };
         let open = |name: &str| Counter::open(dir.join(name));
         let (d, a) = (downloads(open("day.json")), Mutex::new(open("a.json")));
         assert!(d.used_up(&a).is_none());

@@ -40,7 +40,7 @@ Everything after the runner is connected by Unix sockets that systemd owns, so t
   pairs it with a waiting one and sends one byte that names the service. Only then does the runner connect to `skymote-fetch`.
 - **The runner keeps its rules.** No network, and it does not read HTTP. It counts bytes and owns the lifetime.
 - **`skymote-fetch@`** is a new Rust program and the only one that reads hostile HTTP. systemd starts **one process per connection**, so
-  one sandbox cannot use it to reach another. It has its own user, no network, no secrets and no files of the host.
+  one sandbox cannot use it to reach another. Each process sees no other one. It has its own user, no network, no secrets and no files of the host.
 - **An outlet** is systemd's own `systemd-socket-proxyd` with one fixed address. It never reads what it copies.
 
 A taken-over `skymote-fetch` can therefore reach npm and GitHub and nothing else. v1 gave it a filtered network. That was
@@ -68,13 +68,13 @@ opens each of the 16 again at most once a second, and after a growing pause if t
 
 | Limit | Default | Enforced by |
 |---|---|---|
-| Connections per sandbox | 16; more wait | runner |
-| Connections on the machine | 48 | systemd |
+| Connections per sandbox | 16 of its own; more wait | runner |
+| Connections on the machine | 160, twice what 5 sandboxes can use | systemd |
 | Received per sandbox, over its whole life | 2 GiB | runner |
 | Sent per sandbox, over its whole life | 8 MiB, headers included | runner |
 | Received on the machine per day | 20 GiB | runner |
 | One answer | 1 GiB | `skymote-fetch` |
-| Time without data, one request | 60 s, 5 min | `skymote-fetch` |
+| Time without data; one request from first to last byte | 60 s; 5 min | `skymote-fetch` |
 | Life and memory of one process | 10 min, 64 MiB | systemd |
 
 The byte limits are rough on purpose. The runner writes its counters to disk every 16 MiB and when the last command ends, so a
@@ -119,9 +119,12 @@ With a throwaway gateway on Hawk, outside a sandbox and without the runner:
 The real `skymote-fetch`, still outside a sandbox: 72 packages in 36 s, and all of `git/git` (331 MB) in 36 s.
 
 The VM test (`nix/tests.nix`) covers the rest with local copies of npm and GitHub. It found one mistake: `skymote-fetch` could write
-to a `/tmp` on the host's disk. It can write no file now.
+to a `/tmp` on the host's disk. It can write no file now. Not covered: the limits on time (60 s, 5 min, 10 min), 1 GiB per answer and,
+except by a unit test, the limit per day.
 
 ## Left to do
 
-1. A separate security review of the code.
-2. Activation on Hawk, then live tests, also of turning it off.
+The code had a security review by Claude Opus. It found no way for a forbidden request or a token to get out, but two ways in which one sandbox
+could use up the connections of all, and four smaller faults. They are fixed and tested. Nobody has reviewed the fixes.
+
+1. Activation on Hawk, then live tests.

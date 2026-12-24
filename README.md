@@ -18,6 +18,9 @@ packages/skymote/bin/skymote.ts list                 # also: show, stop, pin, un
 
 The command reads the address and token from `~/.config/skymote/url` and `~/.config/skymote/token`.
 
+Any client of the [Agent Client Protocol](https://agentclientprotocol.com) v2 that supports WebSocket works, too, at
+`wss://<address>/acp` with the same token. With `acp-cli`: `acp-cli servers add skymote wss://<address>/acp`.
+
 ## Develop
 
 Run everything in `nix develop`. `npm run check` runs the type check, the unit tests, and the real Workers locally with a

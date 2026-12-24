@@ -1,9 +1,9 @@
-# skymote: design and plan (v15)
+# skymote: design and plan (v16)
 
 > A minimal agent harness on Cloudflare. One loop, one tool, any sandbox.
 
 Status: stages 0 and 1 are done, see the results of [stage 0](stage-0.md) and [stage 1](stage-1.md).
-v14 replaces bubblewrap with a virtual machine per sandbox; v15 replaces single requests to the machine with one connection. v10 was reviewed by Astra 6.3 Max and its findings are fixed here. v11 was not reviewed: it puts our own machines
+v16 adds the Agent Client Protocol (section 11). v14 replaces bubblewrap with a virtual machine per sandbox; v15 replaces single requests to the machine with one connection. v10 was reviewed by Astra 6.3 Max and its findings are fixed here. v11 was not reviewed: it puts our own machines
 first and replaces our own hub and tunnel with Cloudflare's. v9.1 stays in `history/cloud-agent-plan-v9.1.md` as history.
 
 ## 1. Principles
@@ -21,7 +21,7 @@ person.
 ## 2. Architecture
 
 ```text
-client ──▶ Worker (identity) ──▶ Session Durable Object
+client ──▶ Worker (identity) ──▶ Session Durable Object ◀──▶ Connection Durable Object ◀── client that speaks ACP
                                    Pi loop, our system prompt, skills
                                    │ one tool: codemode
                                    ▼
@@ -362,6 +362,7 @@ deleting its whole database. Pi cannot delete a conversation inside a shared dat
 |---|---|
 | Sandbox | With its session, or after 24 hours without use |
 | Session | 30 days after the last activity, unless pinned; or at once when the user deletes it |
+| Session that never got a prompt | After 1 day. It is not listed |
 | Active minutes per day, in the directory | After 1 year |
 
 **A session cleans up itself.** It has one job at its expiry time. Activity does not move the job, which would cost a
@@ -386,7 +387,37 @@ there for order and privacy, not for cost.
 **Long sessions.** Pi keeps finished tasks and old messages; compaction only shortens what the model sees. At 500 MB the
 user gets a warning, at 1 GB the session accepts no new prompt. The hard limit of Cloudflare is 10 GB.
 
-## 11. Packages
+## 11. Agent Client Protocol
+
+`/acp` speaks version 2 of the [Agent Client Protocol](https://agentclientprotocol.com) over a WebSocket, one message per text
+message. The first client is `acp-cli`. The Worker checks the token before it looks at anything else.
+
+**One Connection object per socket.** It knows the protocol; the Session object knows the conversation. The Connection stores
+nothing: whether the handshake is done and which sessions are open (at most 32) is attached to the socket, so it survives
+sleep. The official SDK keeps its state in memory, so we use only its types and a small dispatcher of our own.
+
+**Updates.** A Connection subscribes at the Session with its name, which the Session stores. The Session remembers for each
+subscriber what it was told, and sends the difference to what is true now. A replay is the same thing for somebody who knows
+nothing. So a replay during work needs no separate buffer, and a slow client gets fewer, larger pieces. A subscription ends with
+the socket, or when a delivery finds the Connection gone.
+
+| Part | How |
+|---|---|
+| Message IDs | `e<entry>` for a prompt, `t<task>` for an answer, `t<task>/<call>` for a tool call. Streaming and final text share one |
+| `session/new` | Creates the session in the directory as `new`. The first prompt makes it an ordinary one, named after its first line |
+| `session/prompt` | Answered when the prompt is in the conversation. `idempotencyKey` becomes Pi's operation id, which Pi remembers as long as the session: the same key gives the same answer, also after a restart |
+| Prompt during work | It waits, and joins the run at its next step. Cancel drops it, and its request ends as cancelled |
+| An outcome we do not know | The socket is closed instead of answering with an error, because an error would mean that the prompt did not arrive |
+| Content | Text and links. Links are never fetched. Anything else is refused, and so are MCP servers |
+| Working directory | Only `/` |
+| `session/close`, `session/delete` | They end the work. Everybody who watches gets the final state first |
+
+Two extensions: `_skymote/pin` pins a session, and `"skymote/keepsPrompts": true` in the session capabilities tells a client
+that it may repeat an uncertain prompt with the same key.
+
+After a run that failed, prompts that wait still run (`afterFailedRun: "continue"`). Otherwise they would stay without an answer.
+
+## 12. Packages
 
 | Package | Contents |
 |---|---|
@@ -396,16 +427,16 @@ user gets a warning, at 1 GB the session accepts no new prompt. The hard limit o
 | `@skymote/sandbox-runner` | Provider for our runner |
 | `skymote-runner` | `runner/` and `nix/`: the runner, the program inside a sandbox, its kernel and image, a NixOS module |
 
-## 12. Plan
+## 13. Plan
 
 | Stage | Work | Done when |
 |---|---|---|
 | 0. Feasibility | Throwaway tests on Cloudflare | Done, see [the results](stage-0.md) |
 | 1. Harness | Done, see [the results](stage-1.md). Pi, one tool, prompt, skills, quotas, directory, cleanup, an in-memory provider | An agent finishes a task with a skill; each quota in section 4 that needs no real sandbox stops a hostile script while the session still answers; a crash at each step of deletion leaves nothing behind; no statement of ours scans a full table |
 | 2. Sandboxes | Done, see [the results](stage-2.md). Runner on Hawk, checked path, pool, `sandbox_install_skill` | A script runs tests in 5 sandboxes at once; a restart of the session keeps a command and its result; killing the runner or cutting the network leaves no process; a request with a wrong or missing token is refused; reads outside the listed paths, the local network and a memory overrun fail; a separate security review |
-| 3. As needed | More machines, E2B, approval, ACP, Cardea sign-in | A new provider needs no change elsewhere |
+| 3. As needed | ACP with the owner token (done). More machines, E2B, approval, Cardea sign-in | A new provider needs no change elsewhere |
 
-## 13. Risks
+## 14. Risks
 
 - **Pi Durable is experimental.** Version 1.0 is from October 2026, and most minor releases since have had breaking changes.
   Stored data cannot always be read by an older version, so a bad upgrade is fixed forward. We pin versions

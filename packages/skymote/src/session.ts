@@ -259,6 +259,9 @@ export class Session extends DurableObject<Env> {
     this.#erased = true;
   }
 
+  /** An alarm that was already on its way arrives even after `deleteAll`. The SDK would then create its job table again. */
+  async alarm(): Promise<void> { if (!this.#erasing) await this.lifecycle.alarm(); }
+
   /** Event stream. The socket hibernates, so an idle client costs nothing. */
   override async fetch(request: Request): Promise<Response> {
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response("Expected a WebSocket", { status: 426 });

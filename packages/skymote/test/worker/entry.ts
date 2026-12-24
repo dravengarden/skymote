@@ -58,6 +58,8 @@ export class Session extends RealSession {
   subscribers() { return this.ctx.storage.kv.get("subscribers") ?? []; }
   holdTimer() { setTimeout(() => {}, 60_000); }
   restart() { setTimeout(() => this.ctx.abort("restart"), 0); }
+  /** An alarm that was on its way during the deletion. */
+  async lateAlarm() { await this.alarm(); }
   /** What is stored, without starting anything. */
   async stored() {
     const names = this.ctx.storage.sql.exec("SELECT name FROM sqlite_master WHERE type = 'table'").toArray().map((r) => String(r["name"]));

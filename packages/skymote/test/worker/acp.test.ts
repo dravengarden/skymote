@@ -195,3 +195,8 @@ test("close does not wait for the next work of somebody else, and everyone learn
   const t = Date.now(), closing = c.begin("session/close", { sessionId: id }); await sleep(20); d.prompt(id, work(12)); assert.ok((await c.reply(closing))["result"]); assert.ok(Date.now() - t < 6000, `it took ${Date.now() - t} ms`);
   for (const x of [c, d]) assert.ok(x.updates(id).some((u) => u["stopReason"] === "cancelled")); const n = c.log.length; assert.equal((await d.idle(id, d.log.length))["stopReason"], "end_turn"); assert.equal(c.updates(id, n).length, 0); await c.close(); await d.close();
 });
+
+test("without a budget a prompt is refused, and the session stays new", async () => {
+  const c = await Client.open(), id = await c.new(); for (const [budget, says] of [[[{ window: "24h", usd: 0 }], /Out of budget|failed before/], ["nonsense", /failed before/]] as const) { await raw("directory/x/budget", budget); assert.match((await c.reply(c.prompt(id, "x")))["error"].message, says); }
+  await raw("directory/x/budget", null); assert.ok(!(await c.ask("session/list"))["result"].sessions.some((s: any) => s.sessionId === id)); await c.reply(c.prompt(id, "y")); assert.equal((await c.idle(id))["stopReason"], "end_turn"); await c.close();
+});

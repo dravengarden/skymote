@@ -15,6 +15,8 @@ export function entriesOf(records: readonly EntryRecord[]): Entry[] {
     if (m.role === "toolResult") return [{ id, role: "tool", text, ...(m.isError ? { error: true as const } : {}) }];
     if (m.role !== "assistant") return [];
     const code = m.content.flatMap((b) => b.type === "toolCall" ? [String(b.arguments["code"] ?? "")] : []);
+    // A failed model request has no text of its own. Its reason must also reach a client that connects later.
+    if (m.stopReason === "error") return [{ id, role: "assistant", text: text || (m.errorMessage ?? "The model failed").slice(0, 1000), error: true }];
     return [{ id, role: "assistant", text, ...(code.length ? { code } : {}) }];
   }));
 }

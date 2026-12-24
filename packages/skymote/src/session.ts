@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { RemoteCodemodeSandbox } from "@earendil-works/pi-codemode/portable";
-import { createModels, type MutableModels } from "@earendil-works/pi-ai/models";
+import { createModels, type Provider } from "@earendil-works/pi-ai/models";
 import { createRegistry, Harness, hook, LiveDoc, ROOT_CONVERSATION_ID, ToolTask, type ConversationView, type RunFailure, type ToolRegistration } from "@earendil-works/pi-durable";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -14,8 +14,10 @@ import { r2, type SkillSource } from "agents/skills";
 import type { ContentBlock, SessionUpdate, StateUpdate } from "@agentclientprotocol/sdk/experimental/v2";
 import { Subscribers } from "./acp/subscribers.ts";
 import { messageOf, PROMPT_ENTRY, type Source, type State } from "./acp/updates.ts";
+import { checkPrice } from "./budget.ts";
 import type { Env } from "./env.ts";
 import { entriesOf, EventFeed, type Entry, type SessionEvent } from "./events.ts";
+import { metered, mostOf } from "./meter.ts";
 import { ROLE, skillsSection } from "./prompt.ts";
 import { limitScript } from "./script-options.ts";
 import { DIRECTORY_LIMITS } from "./sessions.ts";
@@ -69,7 +71,8 @@ export class Session extends DurableObject<Env> {
   protected readonly harness = new PiHarness({
     harness: async ({ storage, context, instrument }) => {
       const models = createModels();
-      this.addModels(models);
+      models.setProvider(metered(this.provider(), () => checkPrice(this.env.PRICE), {
+        reserve: (micros) => this.#directory().reserve(micros), settle: (hour, reserved, actual) => this.#directory().settle(hour, reserved, actual) }));
       const { registry, codemode } = await this.#registry();
       this.#codemode = codemode;
       return Harness.open(storage, instrument({ models, registry, settings: { toolExecution: "sequential", afterFailedRun: "continue" } }), context);
@@ -98,7 +101,8 @@ export class Session extends DurableObject<Env> {
 
   // What a deployment or a test can replace.
   protected model(): PiModel { return this.#workersAI()(this.env.MODEL as never); }
-  protected addModels(models: MutableModels) { models.setProvider(this.#workersAI().provider); }
+  /** The only provider. The session puts the meter around it. */
+  protected provider(): Provider { return this.#workersAI().provider; }
   protected skillSources(): SkillSource[] { return [r2(this.env.SKILLS)]; }
   protected pools(): Record<string, Pool> {
     const { HAWK, HAWK_TOKEN } = this.env;
@@ -121,6 +125,8 @@ export class Session extends DurableObject<Env> {
     if (bytes > this.limits.maxBytes) return { refused: FULL };
     // Asked before anything is written, so that a late prompt cannot bring a deleted session back.
     if (this.#erasing || this.#timeUp || (await this.#directory().allowance(this.#id())) <= 0) return { refused: NO_TIME };
+    const broke = await this.#directory().overBudget(mostOf(checkPrice(this.env.PRICE), text));
+    if (broke !== null) return { refused: broke };
     const kv = this.ctx.storage.kv, named = kv.get("begun") ? undefined : await this.#directory().begin(this.#id(), (text.trim().split("\n")[0] ?? "").slice(0, 80));
     if (named === null) return { refused: NO_TIME };
     await this.#open(options.instructions);
@@ -182,8 +188,14 @@ export class Session extends DurableObject<Env> {
       if (!this.#subscribers.names.includes(options.client)) return { unwatched: true as const };
       await this.#open();
       if (options.stopped || await this.#submission(operationId)) return undefined;
-      const result = await this.#admit(text, { operationId, steer: true, ...(options.blocks ? { blocks: options.blocks } : {}) });
-      return "refused" in result ? result : undefined;
+      try {
+        const result = await this.#admit(text, { operationId, steer: true, ...(options.blocks ? { blocks: options.blocks } : {}) });
+        return "refused" in result ? result : undefined;
+      } catch (error) {
+        if (await this.#submission(operationId)) return undefined;
+        console.error("prompt", error); // nobody has it, so this is not an unknown outcome
+        return { refused: "Skymote failed before it took this prompt" };
+      }
     });
     if (refused) return refused;
     for (;;) {

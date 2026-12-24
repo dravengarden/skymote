@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { withDeadline } from "@skymote/sandbox";
+import { Spending } from "./budget.ts";
 import type { Env } from "./env.ts";
 import { DAY_MS, SessionList, type DirectoryLimits, type Expiry } from "./sessions.ts";
 
@@ -9,6 +10,10 @@ export class Directory extends DurableObject<Env> {
   #list?: SessionList;
   protected get list() { return (this.#list ??= new SessionList(this.ctx.storage, { limits: this.limits })); }
 
+  #spending?: Spending;
+  protected budgets(): unknown { return this.env.BUDGETS; }
+  protected get spending() { return (this.#spending ??= new Spending(this.ctx.storage, () => this.budgets())); }
+
   create(title?: string) { return this.list.create(title); }
   begin(id: string, title: string) { return this.list.begin(id, title) ?? null; }
   get(id: string) { return this.list.get(id) ?? null; }
@@ -17,6 +22,12 @@ export class Directory extends DurableObject<Env> {
   pin(id: string, pinned: boolean) { this.list.pin(id, pinned); }
   allowance(id: string) { return this.list.allowance(id); }
   used(id: string, activeMs: number, bytes: number) { this.list.used(id, activeMs, bytes); return this.list.allowance(id); }
+
+  // Money for the model, shared by all sessions of the user.
+  overBudget(micros: number) { return this.spending.refusal(micros) ?? null; }
+  reserve(micros: number) { return this.spending.reserve(micros); }
+  settle(hour: number, reserved: number, actual: number) { this.spending.settle(hour, reserved, actual); }
+  use() { return this.spending.use(); }
 
   /** Called by a session at its expiry time. The deletion itself runs from the alarm, not inside the session's call. */
   async expire(id: string): Promise<Expiry> {

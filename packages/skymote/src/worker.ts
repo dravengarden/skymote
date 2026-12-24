@@ -26,11 +26,13 @@ async function body(request: Request): Promise<Record<string, unknown>> {
  * DELETE /sessions/:id
  * POST   /sessions/:id/abort
  * GET    /sessions/:id/events   WebSocket with events
+ * GET    /usage                 what the model cost, per budget
  */
 export async function handle(request: Request, env: Env): Promise<Response> {
   const user = await identify(request, env);
   if (user === undefined) return refuse("Unauthorized", 401);
   const url = new URL(request.url), [root, id, action, ...rest] = url.pathname.split("/").slice(1), { method } = request;
+  if (root === "usage" && id === undefined) return method === "GET" ? json({ budgets: await env.DIRECTORY.getByName(user).use() }) : refuse("Method not allowed", 405);
   if (root !== "sessions" || rest.length) return refuse("Not found", 404);
   const directory = env.DIRECTORY.getByName(user), session = (of: string) => env.SESSION.getByName(`${user}/${of}`);
   const prompt = async (of: string, b: Record<string, unknown>) => {
@@ -45,7 +47,9 @@ export async function handle(request: Request, env: Env): Promise<Response> {
     if (method !== "POST") return refuse("Method not allowed", 405);
     const b = await body(request);
     if (typeof b["text"] !== "string" || !b["text"].trim()) return refuse("`text` is missing");
-    return prompt((await directory.create(b["text"].trim().split("\n")[0]!.slice(0, 80))).id, b);
+    const created = (await directory.create(b["text"].trim().split("\n")[0]!.slice(0, 80))).id, response = await prompt(created, b);
+    if (!response.ok) await directory.delete(created); // refused, for example by the budget: leave no empty session
+    return response;
   }
   // Nothing reaches a session that does not exist: a request to it would create it again.
   const info = await directory.get(id);

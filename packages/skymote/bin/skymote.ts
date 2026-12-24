@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 import { readFileSync } from "node:fs"; import { homedir } from "node:os"; import path from "node:path"; import { parseArgs } from "node:util";
 import type { Entry, SessionEvent } from "../src/events.ts";
+import type { Use } from "../src/budget.ts";
 import type { SessionInfo } from "../src/sessions.ts";
 
 const USAGE = `skymote "<prompt>"              start a session
 skymote -s <id> "<prompt>"      continue one
 skymote list | show <id> | stop <id> | pin <id> | unpin <id> | rm <id>
+skymote usage                   what the model cost, and the budgets
 <id> may be shortened. -v also prints scripts and their output.
 Address and token: SKYMOTE_URL and SKYMOTE_TOKEN, or the files url and token in ~/.config/skymote.`;
 const setting = (name: string) => {
@@ -30,7 +32,9 @@ async function find(id: string | undefined): Promise<string> {
 }
 function print(entry: Entry) {
   if (entry.role === "user") return;
-  if (entry.role === "assistant") { if (values.verbose) for (const code of entry.code ?? []) console.error(`\x1b[2m> ${code.replaceAll("\n", "\n> ")}\x1b[0m`); if (entry.text.trim()) console.log(entry.text.trim()); }
+  if (entry.role === "assistant" && entry.error) { console.error(entry.text); process.exitCode = 1; }
+  else if (entry.role === "assistant") { process.exitCode = 0; // a retry succeeded
+    if (values.verbose) for (const code of entry.code ?? []) console.error(`\x1b[2m> ${code.replaceAll("\n", "\n> ")}\x1b[0m`); if (entry.text.trim()) console.log(entry.text.trim()); }
   else if (values.verbose) console.error(`\x1b[2m${entry.text}\x1b[0m`);
 }
 /** Print a session's new entries until its run ends. A lost connection is resumed from the last printed entry. */
@@ -56,6 +60,7 @@ try {
   if (values.help || !command) console.log(USAGE);
   else if (values.session) { const id = await find(values.session), before = await api<{ entries: Entry[] }>("GET", `/sessions/${id}`); await api("POST", `/sessions/${id}`, { text: positionals.join(" ") }); await follow(id, before.entries.at(-1)?.id ?? 0); }
   else if (command === "list" && !arg) for (const s of (await api<{ sessions: SessionInfo[] }>("GET", "/sessions")).sessions) console.log(`${s.id.slice(0, 8)}  ${new Date(s.updatedAt).toISOString().slice(0, 16).replace("T", " ")}  ${s.pinned ? "*" : " "} ${s.title}`);
+  else if (command === "usage" && !arg) for (const b of (await api<{ budgets: Use[] }>("GET", "/usage")).budgets) console.log(`${b.window.padStart(4)}  $${b.used.toFixed(4)} of $${b.usd.toFixed(2)}, $${Math.max(0, b.usd - b.used).toFixed(4)} left`);
   else if (command === "show" && positionals.length === 2) for (const e of (await api<{ entries: Entry[] }>("GET", `/sessions/${await find(arg)}`)).entries) { if (e.role === "user") console.log(`\n# ${e.text}\n`); else print(e); }
   else if (command === "stop" && positionals.length === 2) await api("POST", `/sessions/${await find(arg)}/abort`);
   else if ((command === "pin" || command === "unpin") && positionals.length === 2) await api("PATCH", `/sessions/${await find(arg)}`, { pinned: command === "pin" });

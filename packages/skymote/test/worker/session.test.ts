@@ -86,6 +86,18 @@ test("active time is counted and ends a run", async () => {
   await until("start", async () => (await raw(`session/${id}/calls`)).length === 2); await until("end", async () => (await api("GET", `/sessions/${id}`))["busy"] === false, 15_000); assert.ok(Date.now() - t < 6000);
   await until("refusal", async () => (await api("POST", `/sessions/${id}`, { text: "more" })).status === 409, 5000); await raw("directory/x/limit", {}); await sleep(200);
 });
+test("the budget is shared by all sessions, counts what was used, and stops a run", async () => {
+  const used = async () => (await api("GET", "/usage"))["budgets"][0].used as number, id = await start("hello"); await answer(id);
+  const before = await used(); assert.ok(before > 0); await api("POST", `/sessions/${id}`, { text: "x".repeat(8000) }); await until("counted", async () => (await used()) > before && (await api("GET", `/sessions/${id}`))["busy"] === false);
+  assert.ok((await used()) - before < 0.02, "the reservation of the longest answer was not settled");
+  // Room for the prompt check, but not for a request with everything the session already contains.
+  const now = await used(); await raw("directory/x/budget", [{ window: "24h", usd: now + 0.0386 }]); assert.equal((await api("POST", `/sessions/${id}`, { text: "again" })).status, 202);
+  const end = await until("failure", async () => { const s = await api("GET", `/sessions/${id}`); return s["busy"] === false && s["entries"].at(-1).error && s["entries"]; });
+  assert.match(end.at(-1).text, /^Out of budget: .* for 24h .*UTC\.$/); assert.equal(end.filter((e: any) => e.error).length, 1, "it was retried"); assert.ok((await used()) - now < 1e-9);
+  await raw("directory/x/budget", [{ window: "24h", usd: now }]); const no = await api("POST", "/sessions", { text: "other session" }); assert.equal(no.status, 409); assert.match(no["error"], /Out of budget/); assert.ok(!(await api("GET", "/sessions"))["sessions"].some((s: any) => s.title === "other session"));
+  await raw("directory/x/budget", "nonsense"); assert.equal((await api("POST", `/sessions/${id}`, { text: "more" })).status, 500, "wrong settings must not remove the limit");
+  await raw("directory/x/budget", null); await api("POST", `/sessions/${id}`, { text: "and on" }); await until("answer", async () => (await api("GET", `/sessions/${id}`))["entries"].at(-1).text === "and on" && (await api("GET", `/sessions/${id}`))["busy"] === false);
+});
 for (const point of ["none", "marked", "sandboxes", "erased"]) test(`deletion leaves nothing behind, crash: ${point}`, async () => {
   const id = await start(`RUN\nawait tools.sandbox_create({ id: "a" }); await tools.sandbox_create({ id: "b" }); await tools.sandbox_exec({ id: "a", command: "sleep 100" })`);
   await until("command", async () => (await raw(`session/${id}/calls`)).length === 3); assert.ok((await raw(`session/${id}/stored`)).tables.length > 5);

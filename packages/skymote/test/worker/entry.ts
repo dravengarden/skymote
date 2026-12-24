@@ -1,6 +1,6 @@
 // The real Session and Directory with a scripted model, small limits and crashes on request. Never deployed.
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import type { MutableModels } from "@earendil-works/pi-ai/models";
+import type { Provider } from "@earendil-works/pi-ai/models";
 import type { Pool, SandboxProvider } from "@skymote/sandbox";
 import { memoryProvider } from "@skymote/sandbox/memory";
 import { Directory as RealDirectory } from "../../src/directory.ts";
@@ -9,7 +9,7 @@ import { Session as RealSession, SESSION_LIMITS } from "../../src/session.ts";
 import worker from "../../src/index.ts";
 
 // Like a real machine it survives a restart of the objects. Only plain data is shared: workerd forbids sharing promises.
-const boxes = memoryProvider(), started = new Map<string, number>(), stopped = new Set<string>(); let crashOnDestroy = "", directoryLimits: Record<string, number> = {};
+const boxes = memoryProvider(), started = new Map<string, number>(), stopped = new Set<string>(); let crashOnDestroy = "", directoryLimits: Record<string, number> = {}, budgets: unknown;
 const machine: SandboxProvider = { ...boxes,
   async run(ref, id, command, signal) {
     const op = `${ref} ${id}`;
@@ -23,7 +23,7 @@ const machine: SandboxProvider = { ...boxes,
 export class Session extends RealSession {
   protected override get limits() { return { ...SESSION_LIMITS, turns: 5 }; }
   protected override model() { return { provider: "faux", id: "scripted" }; }
-  protected override addModels(models: MutableModels) {
+  protected override provider(): Provider {
     const faux = fauxProvider({ provider: "faux", models: [{ id: "scripted" }] });
     // "RUN\n<code>" calls the tool once and answers with its result; "LOOP" calls it for ever; "TOOLS" lists what is offered.
     faux.setResponses(Array.from({ length: 2000 }, () => (context) => {
@@ -37,7 +37,7 @@ export class Session extends RealSession {
       if (last.role === "user" && read(last).startsWith("RUN\n")) return call(read(last).slice(4));
       return fauxAssistantMessage([fauxText(read(last))]);
     }));
-    models.setProvider(faux.provider);
+    return faux.provider;
   }
   protected override pools(): Record<string, Pool> {
     const provider: SandboxProvider = { ...machine, destroy: async (ref, signal) => {
@@ -62,6 +62,9 @@ export class Session extends RealSession {
 export class Directory extends RealDirectory {
   #crash = "";
   crashAt(point: string, session: string) { this.#crash = point; if (point === "sandboxes") crashOnDestroy = `${this.ctx.id.name}/${session}`; }
+  protected override budgets() { return budgets ?? super.budgets(); }
+  budget(value: unknown) { budgets = value ?? undefined; }
+  spend(micros: number) { return this.reserve(micros); }
   protected override limits = directoryLimits;
   limit(limits: Record<string, number>) { directoryLimits = limits; setTimeout(() => this.ctx.abort("new limits"), 0); }
   protected override async erase(id: string) {

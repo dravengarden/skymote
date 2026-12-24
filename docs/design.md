@@ -101,6 +101,8 @@ return results.filter(r => r.exitCode !== 0)
 | Size per file read or written | 256 KiB | our `sandbox` tools and the runner |
 | Sandboxes per session | `max` of the pool | our `sandbox` tools |
 | Tool rounds per run | 50 | Pi, `maxTurns` |
+| Output per model request | 32,000 tokens, thinking included | the meter around the model provider (9.1) |
+| Money for the model, per user | $5 in any 7 days, $10 in any 30 days | the directory (9.1) |
 
 - **Script options.** The model can set `timeout_ms` and `max_output_tokens` in a script's first line, and Pi treats
   our values only as defaults. Our `beforeTool` hook rewrites that line: missing values are added and larger ones
@@ -321,9 +323,28 @@ Rules that keep it there:
 3. **No forgotten timers.** A pending timer keeps the object awake. In stage 0 one uncleared 40 s timeout tripled the duration.
 4. **Few writes.** Command output is stored once, at the end, not piece by piece.
 5. **A run cannot go on forever.** Besides the quotas in section 4, each session in total and each day has a limit on active
-   minutes, by default 60 and 300. Token use is recorded; optimising model cost comes later.
+   minutes, by default 60 and 300. Money for the model has its own limit (9.1).
 6. **An alert at Cloudflare,** not a hard spending limit: that limit covers the whole account and would also stop
    other projects.
+
+### 9.1 Budgets for the model
+
+`BUDGETS` in `wrangler.jsonc` lists sliding windows, for example `{ "window": "7d", "usd": 5 }`. All of them apply, to all
+sessions of a user together. `PRICE` holds the price of `MODEL`; the two must be changed together. Workers AI has no
+spending limit of its own.
+
+- **Reserve, then settle.** A wrapper around the model provider sees every request, also retries and compaction. Before
+  sending, it books the highest possible cost in the directory: half the request's bytes as input tokens, and the longest
+  answer. Afterwards it replaces that by the reported use. Sessions running at the same time therefore cannot exceed the
+  budget together.
+- **Unknown means expensive.** If the use is not known, for example after a crash or an abort, the reservation stays. A
+  request rejected with a 4xx status costs nothing.
+- **No budget, no request.** Wrong settings or an unreachable directory stop requests.
+- **One row per hour.** An hour counts until all of it has left the window. Room comes back up to an hour late, never early.
+- **When the budget is used up,** new prompts are refused and a run ends at its next model request. The answer says when
+  there is room again. Commands that are already running finish.
+- **It is an estimate** from tokens and list prices. The bill can differ, and unusual input such as random data can cost
+  more than was reserved; it is then settled at its real cost.
 
 ## 10. Storage, indexes and cleanup
 
@@ -362,7 +383,7 @@ deleting its whole database. Pi cannot delete a conversation inside a shared dat
 |---|---|
 | Sandbox | With its session, or after 24 hours without use |
 | Session | 30 days after the last activity, unless pinned; or at once when the user deletes it |
-| Active minutes per day, in the directory | After 1 year |
+| Active minutes per day and money per hour, in the directory | After 1 year |
 
 **A session cleans up itself.** It has one job at its expiry time. Activity does not move the job, which would cost a
 write each time. When the job runs, it asks the directory, which either marks the session for deletion or answers with

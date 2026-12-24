@@ -1,4 +1,5 @@
 import type { CodemodeRemote } from "@earendil-works/pi-codemode/portable";
+import type { Budget, Price } from "./budget.ts";
 import type { Directory } from "./directory.ts";
 import type { Session } from "./session.ts";
 
@@ -13,6 +14,9 @@ export interface Env {
   readonly HAWK?: Fetcher;
   readonly HAWK_TOKEN?: OidcTokenBinding;
   readonly MODEL: string;
+  /** What `MODEL` costs, and how much may be spent. See `budget.ts`; without valid values nothing is sent to the model. */
+  readonly PRICE: Price;
+  readonly BUDGETS: Budget[];
   readonly OWNER: string;
   /** Secret. Whoever has it is the owner. */
   readonly OWNER_TOKEN: string;

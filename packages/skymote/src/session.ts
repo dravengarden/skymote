@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { RemoteCodemodeSandbox } from "@earendil-works/pi-codemode/portable";
-import { createModels, type MutableModels } from "@earendil-works/pi-ai/models";
+import { createModels, type Provider } from "@earendil-works/pi-ai/models";
 import { createRegistry, Harness, hook, LiveDoc, ROOT_CONVERSATION_ID, ToolTask, type ToolRegistration } from "@earendil-works/pi-durable";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -11,8 +11,10 @@ import { PiHarness, skills, type PiModel } from "agents/harness/pi";
 import { Lifecycle, LifecycleCapability, type LifecycleJobContext, type LifecycleJobOutcome } from "agents/lifecycle";
 import { createAI } from "agents/models/pi-ai";
 import { r2, type SkillSource } from "agents/skills";
+import { checkPrice } from "./budget.ts";
 import type { Env } from "./env.ts";
 import { entriesOf, EventFeed, type Entry, type SessionEvent } from "./events.ts";
+import { metered, mostOf } from "./meter.ts";
 import { ROLE, skillsSection } from "./prompt.ts";
 import { limitScript } from "./script-options.ts";
 import { DIRECTORY_LIMITS } from "./sessions.ts";
@@ -51,7 +53,8 @@ export class Session extends DurableObject<Env> {
   protected readonly harness = new PiHarness({
     harness: async ({ storage, context, instrument }) => {
       const models = createModels();
-      this.addModels(models);
+      models.setProvider(metered(this.provider(), () => checkPrice(this.env.PRICE), {
+        reserve: (micros) => this.#directory().reserve(micros), settle: (hour, reserved, actual) => this.#directory().settle(hour, reserved, actual) }));
       const { registry, codemode } = await this.#registry();
       this.#codemode = codemode;
       return Harness.open(storage, instrument({ models, registry, settings: { toolExecution: "sequential" } }), context);
@@ -66,7 +69,8 @@ export class Session extends DurableObject<Env> {
 
   // What a deployment or a test can replace.
   protected model(): PiModel { return this.#workersAI()(this.env.MODEL as never); }
-  protected addModels(models: MutableModels) { models.setProvider(this.#workersAI().provider); }
+  /** The only provider. The session puts the meter around it. */
+  protected provider(): Provider { return this.#workersAI().provider; }
   protected skillSources(): SkillSource[] { return [r2(this.env.SKILLS)]; }
   protected pools(): Record<string, Pool> {
     const { HAWK, HAWK_TOKEN } = this.env;
@@ -88,6 +92,8 @@ export class Session extends DurableObject<Env> {
     if (bytes > this.limits.maxBytes) return { refused: "This session is full. Start a new one." };
     // Asked before anything is written, so that a late prompt cannot bring a deleted session back.
     if (this.#erasing || this.#timeUp || (await this.#directory().allowance(this.#id())) <= 0) return { refused: "This session has no active time left today, or it was deleted" };
+    const broke = await this.#directory().overBudget(mostOf(checkPrice(this.env.PRICE), text));
+    if (broke !== null) return { refused: broke };
     await this.lifecycle.start();
     await this.harness.pi();
     await this.harness.root({ agent: { modelTools: [this.#codemode!], ...(options.instructions ? { instructions: options.instructions } : {}) } });

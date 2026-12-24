@@ -176,10 +176,10 @@ export class Session extends DurableObject<Env> {
     const operationId = `acp:${options.key}`;
     if (this.#erasing) return { refused: NO_TIME };
     if (!this.#fits(text)) return { refused: this.#size() };
-    // A deleted session is empty, and must stay so.
-    if (!this.#exists() && !(await this.#directory().get(this.#id()))) return { refused: NO_TIME };
-    if (!this.#subscribers.names.includes(options.client)) return { unwatched: true };
     const refused = await this.#inOrder(async () => {
+      // A deleted session is empty, and must stay so.
+      if (!this.#exists() && !(await this.#directory().get(this.#id()))) return { refused: NO_TIME };
+      if (!this.#subscribers.names.includes(options.client)) return { unwatched: true as const };
       await this.#open();
       if (options.stopped || await this.#submission(operationId)) return undefined;
       const result = await this.#admit(text, { operationId, steer: true, ...(options.blocks ? { blocks: options.blocks } : {}) });
@@ -203,9 +203,11 @@ export class Session extends DurableObject<Env> {
 
   /** Stop the work, and tell this client nothing after its end. */
   async close(client: string): Promise<void> {
+    const { version } = this.#state;
     await this.cancel();
-    await this.#following;
-    await withDeadline(this.limits.abortMs, undefined, "last updates", () => this.#subscribers.settled()).catch((error) => console.error("close", error));
+    // Others may have given it new work already, which is not waited for.
+    while (this.#following && this.#state.update.state !== "idle" && (this.#state.stopped?.version ?? 0) <= version) await this.#change.promise;
+    await withDeadline(this.limits.abortMs, undefined, "last updates", () => this.#subscribers.settled(client)).catch((error) => console.error("close", error));
     this.unsubscribe(client);
   }
 
@@ -308,6 +310,7 @@ export class Session extends DurableObject<Env> {
     const from = kv.get<number>("activeFrom") ?? newest ?? await this.#newestEntry();
     kv.put("activeFrom", from); kv.delete("ended");
     this.#subscribers.restore(from);
+    await this.#jobs.ensureTold(); // Pi's own job ends before this does
     let failure: RunFailure | undefined;
     let reason: string | undefined, timer: ReturnType<typeof setTimeout> | undefined;
     let watch: Awaited<ReturnType<ReturnType<PiHarness["session"]>["watch"]>> | undefined;
@@ -326,6 +329,8 @@ export class Session extends DurableObject<Env> {
         for (let next; (next = (await this.harness.pending())[0]); ) {
           const result = await this.harness.wait(next.operationId);
           if (result.status !== "done") reason ??= result.reason;
+          // What waited was dropped with the stopped work, so whatever is there now came later.
+          if (result.status !== "done" && result.reason === "aborted" && !this.#timeUp && (await this.harness.pending()).length) { see(view.value); this.#stoppedOnly(); reason = undefined; }
         }
         const live = await (await this.harness.pi()).snapshot(LiveDoc, ROOT_CONVERSATION_ID, BACKGROUND_CONTEXT);
         failure = live?.runFailure;
@@ -335,7 +340,6 @@ export class Session extends DurableObject<Env> {
         const now = Date.now();
         await this.#directory().used(this.#id(), now - since, this.ctx.storage.sql.databaseSize);
         kv.put("activeSince", since = now);
-        if (this.#subscribers.names.length) await this.#jobs.ensureTold();
         // In order with the prompts, so that none can come between the last look and the end.
       } while (!(await this.#inOrder(async () => {
         if ((await this.harness.pending()).length === 0) return this.#end(reason, failure);

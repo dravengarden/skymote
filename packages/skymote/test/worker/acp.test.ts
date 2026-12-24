@@ -182,3 +182,16 @@ test("a client that does not read is dropped instead of filling the memory; one 
   const slow = await Client.open(); slow.reads = false; slow.begin("session/resume", { sessionId: id, cwd: "/", replayFrom: { type: "start" } }); await until("the drop", async () => slow.closed === 1011, 40_000);
   assert.ok(slow.updates(id).length < d.updates(id).length); await c.close(); await d.close();
 });
+
+test("cancel right after the first prompt stops it", async () => {
+  const c = await Client.open();
+  for (let i = 0; i < 4; i++) { const id = await c.new(), from = c.log.length; c.prompt(id, `RUN\nawait tools.sandbox_create({ id: "a" }); await tools.sandbox_exec({ id: "a", command: "sleep 100" })`); c.send({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: id } }); assert.equal((await c.idle(id, from))["stopReason"], "cancelled"); }
+  await c.close();
+});
+
+test("close does not wait for the next work of somebody else, and everyone learns of the stop", async () => {
+  const c = await Client.open(), id = await c.new(), work = (n: number) => `RUN\nawait tools.sandbox_create({ id: "a${n}" }); await tools.sandbox_exec({ id: "a${n}", command: "sleep ${n}" })`;
+  const d = await Client.open(); await d.ask("session/resume", { sessionId: id, cwd: "/" }); await c.reply(c.prompt(id, work(100))); await until("command", async () => (await raw(`session/${id}/calls`)).length === 2);
+  const t = Date.now(), closing = c.begin("session/close", { sessionId: id }); await sleep(20); d.prompt(id, work(12)); assert.ok((await c.reply(closing))["result"]); assert.ok(Date.now() - t < 6000, `it took ${Date.now() - t} ms`);
+  for (const x of [c, d]) assert.ok(x.updates(id).some((u) => u["stopReason"] === "cancelled")); const n = c.log.length; assert.equal((await d.idle(id, d.log.length))["stopReason"], "end_turn"); assert.equal(c.updates(id, n).length, 0); await c.close(); await d.close();
+});

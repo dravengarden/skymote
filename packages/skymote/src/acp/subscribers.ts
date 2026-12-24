@@ -56,8 +56,8 @@ export class Subscribers {
   /** Something changed. */
   wake() { for (const [client, subscriber] of this.#live) void this.#pump(client, subscriber); }
 
-  /** Wait until everyone has everything. Only for when nothing runs. */
-  async settled() { await Promise.all([...this.#live].map(([client, subscriber]) => this.#pump(client, subscriber))); }
+  /** Wait until everyone, or only this client, has everything. */
+  async settled(only?: string) { await Promise.all([...this.#live].filter(([client]) => only === undefined || client === only).map(([client, subscriber]) => this.#pump(client, subscriber))); }
 
   #pump(client: string, s: Subscriber): Promise<void> {
     s.again = true;

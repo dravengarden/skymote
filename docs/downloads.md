@@ -129,9 +129,20 @@ The VM test (`nix/tests.nix`) covers the rest with local copies of npm and GitHu
 to a `/tmp` on the host's disk. It can write no file now. Not covered: the limits on time (60 s, 5 min, 10 min), 1 GiB per answer and,
 except by a unit test, the limit per day.
 
-## Left to do
+## Live
+
+2026-12-24, asked for by the agent, in a sandbox on Hawk:
+
+| Test | Result |
+|---|---|
+| `git clone` of Express and `sindresorhus/is` | 3 to 12 s |
+| `npm install` in Express, 750 downloads | 93 s; not finished after 240 s before npm's limit was changed |
+| `npm test` in Express | 1,290 tests passed |
+| `npm install typescript vite react`; then `npm ci` with an empty cache | 25 s; 3 s |
+| `git push`, a private repository, `https://example.com` | Refused by us; refused by GitHub; no such name |
+
+The first live test failed: the outlets could not use Hawk's proxy.
 
 The code had a security review by Claude Opus. It found no way for a forbidden request or a token to get out, but two ways in which one sandbox
-could use up the connections of all, and four smaller faults. They are fixed and tested. Nobody has reviewed the fixes.
-
-1. Activation on Hawk, then live tests.
+could use up the connections of all, and four smaller faults. They are fixed and tested. Nobody has reviewed the fixes, nor the two
+changes made after the live tests.

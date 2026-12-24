@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import type { ContentBlock, InitializeResponse, ListSessionsResponse, SessionUpdate } from "@agentclientprotocol/sdk/experimental/v2";
+import { withDeadline } from "@skymote/sandbox";
 import type { Env } from "../env.ts";
 import type { SessionInfo } from "../sessions.ts";
 
@@ -8,6 +9,10 @@ const CWD = "/";
 /** So many sessions can be open on one connection. Their IDs have to fit into what a sleeping socket keeps. */
 const MAX_OPEN = 32;
 const MAX_MESSAGE = 4_000_000;
+/** What the blocks of a prompt may take in total, as JSON. */
+const MAX_BLOCKS = 500_000;
+/** After so many characters the client has to show that it has received them, and how long that may take. */
+const WINDOW = 500_000, WINDOW_MS = 25_000;
 const VERSION = 2;
 
 type Params = Record<string, unknown>;
@@ -36,6 +41,17 @@ const greeting: InitializeResponse = {
  * has no storage of its own, and it sleeps whenever nothing is said, also while its sessions are open.
  */
 export class Connection extends DurableObject<Env> {
+  /** Sent since the client last showed that it reads. */
+  #unread = 0;
+  #reading?: Promise<void>;
+  #answers = new Map<string, () => void>();
+  /** Sessions that are being opened, so that many requests at once cannot pass the limit. */
+  #opening = 0;
+  /** Opening and closing of one session, one after the other. */
+  #turns = new Map<string, Promise<unknown>>();
+  /** How often the client has stopped a session. */
+  #stops = new Map<string, number>();
+
   /** Only the Worker calls this, after it checked who it is. The name of the object says who. */
   override async fetch(): Promise<Response> {
     const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
@@ -52,8 +68,7 @@ export class Connection extends DurableObject<Env> {
     const { id, method, params } = (message !== null && typeof message === "object" ? message : {}) as Params;
     const known = typeof id === "string" || typeof id === "number" || id === null;
     if (typeof method !== "string" || (id !== undefined && !known)) {
-      // A response: this side never asks anything.
-      if (known && method === undefined) return;
+      if (known && method === undefined) return this.#answers.get(String(id))?.();
       return this.#send(socket, { id: null, error: { code: -32600, message: "This is not a request" } });
     }
     const given = params !== null && typeof params === "object" ? params as Params : {};
@@ -81,11 +96,26 @@ export class Connection extends DurableObject<Env> {
   // Calls from a session.
 
   /** `false` if nobody listens. */
-  deliver(sessionId: string, updates: SessionUpdate[]): boolean {
+  async deliver(sessionId: string, updates: SessionUpdate[]): Promise<boolean> {
     const socket = this.ctx.getWebSockets()[0];
     if (!socket || socket.readyState !== WebSocket.OPEN || !this.#memory(socket).open.includes(sessionId)) return false;
     for (const update of updates) this.#send(socket, { method: "session/update", params: { sessionId, update } });
-    return true;
+    try { await this.#read(socket); return true; } catch { this.drop(); return false; }
+  }
+  /** It has missed something. After it has connected again it can ask for everything. */
+  drop() { for (const socket of this.ctx.getWebSockets()) socket.close(1011, "This client did not keep up"); }
+  /**
+   * A socket takes everything and keeps in memory what the client does not read. So from time to time the client is asked
+   * something. Any client answers, if only that it does not know the method.
+   */
+  async #read(socket: WebSocket) {
+    if (this.#unread < WINDOW) return this.#reading;
+    this.#unread = 0;
+    const id = `read-${crypto.randomUUID()}`;
+    return (this.#reading = withDeadline(WINDOW_MS, undefined, "the client", () => new Promise<void>((done) => {
+      this.#answers.set(id, done);
+      this.#send(socket, { id, method: "_skymote/read", params: {} });
+    })).finally(() => { this.#answers.delete(id); this.#reading = undefined; }));
   }
   /** The session was deleted. */
   ended(sessionId: string) { const socket = this.ctx.getWebSockets()[0]; if (socket) this.#forget(socket, sessionId); }
@@ -95,7 +125,9 @@ export class Connection extends DurableObject<Env> {
   async #notified(socket: WebSocket, method: string, params: Params) {
     if (method !== "session/cancel" || !this.#memory(socket).ready) return;
     const id = params["sessionId"];
-    if (typeof id === "string" && this.#memory(socket).open.includes(id)) await this.#session(id).cancel();
+    if (typeof id !== "string" || !this.#memory(socket).open.includes(id)) return;
+    this.#stopped(id);
+    await this.#session(id).cancel().catch(() => this.#session(id).cancel()); // it may have restarted
   }
 
   async #answer(socket: WebSocket, method: string, params: Params): Promise<unknown> {
@@ -137,10 +169,11 @@ export class Connection extends DurableObject<Env> {
 
   async #new(socket: WebSocket, params: Params) {
     place(params);
-    this.#room(socket);
-    const { id } = await this.#directory.create();
-    await this.#watch(socket, id, false);
-    return { sessionId: id };
+    return this.#room(socket, async (taken) => {
+      const { id } = await this.#directory.create();
+      try { await this.#watch(socket, id, false, taken); } catch (error) { await this.#directory.delete(id); throw error; }
+      return { sessionId: id };
+    });
   }
 
   async #resume(socket: WebSocket, id: string, params: Params) {
@@ -148,33 +181,37 @@ export class Connection extends DurableObject<Env> {
     const from = params["replayFrom"] as Params | null | undefined;
     if (from != null && from["type"] !== "start") throw invalid("Skymote can replay only from the start");
     const info = await this.#existing(id);
-    if (!this.#memory(socket).open.includes(id)) this.#room(socket);
-    await this.#watch(socket, id, from != null);
-    this.deliver(id, [{ sessionUpdate: "session_info_update", title: info.title || null, updatedAt: time(info) }]);
+    const watch = (taken?: () => void) => this.#watch(socket, id, from != null, taken);
+    await (this.#memory(socket).open.includes(id) ? watch() : this.#room(socket, watch));
+    await this.deliver(id, [{ sessionUpdate: "session_info_update", title: info.title || null, updatedAt: time(info) }]);
     return {};
   }
 
   /** From now on the session's updates go to this connection. */
-  async #watch(socket: WebSocket, id: string, replay: boolean) {
-    const { open } = this.#memory(socket);
-    if (!open.includes(id)) this.#remember(socket, { open: [...open, id] });
-    try { if (!(await this.#session(id).subscribe(this.ctx.id.name!, replay))) throw unknownSession(id); } catch (error) { this.#forget(socket, id); throw error; }
+  #watch(socket: WebSocket, id: string, replay: boolean, taken = () => {}) {
+    return this.#inTurn(id, async () => {
+      const { open } = this.#memory(socket);
+      if (!open.includes(id)) this.#remember(socket, { open: [...open, id] });
+      taken();
+      try { if (!(await this.#session(id).subscribe(this.ctx.id.name!, replay))) throw unknownSession(id); } catch (error) { this.#forget(socket, id); throw error; }
+    });
   }
 
   async #prompt(socket: WebSocket, id: string, params: Params) {
     if (!this.#memory(socket).open.includes(id)) throw unknownSession(id);
     const given = params["idempotencyKey"];
     if (given != null && (typeof given !== "string" || given === "" || given.length > 255 || given.includes("\0") || !given.isWellFormed())) throw invalid("`idempotencyKey` has 1 to 255 characters");
-    const blocks = params["prompt"], { text, links } = read(blocks), key = given as string | null | undefined ?? crypto.randomUUID();
-    const title = (text.trim().split("\n")[0] ?? "").slice(0, 80);
+    const { text, blocks } = read(params["prompt"]), key = given as string | null | undefined ?? crypto.randomUUID();
+    const stops = this.#stops.get(id);
     for (let attempt = 0; ; attempt++) {
       try {
-        const result = await this.#session(id).insert(text, { key, title, ...(links ? { blocks: blocks as ContentBlock[] } : {}) });
+        const result = await this.#session(id).insert(text, { key, client: this.ctx.id.name!, stopped: this.#stops.get(id) !== stops, ...(blocks ? { blocks } : {}) });
+        if ("unwatched" in result) throw new Lost(); // it would not see the answer
         if ("messageId" in result) return result;
         throw "refused" in result ? new Refusal(-32603, result.refused) : new Refusal(-32800, "The prompt was cancelled");
       } catch (error) {
         // The session may have restarted. The key makes it safe to ask again.
-        if (error instanceof Refusal) throw error;
+        if (error instanceof Refusal || error instanceof Lost) throw error;
         console.error("prompt", error);
         // An error would say that the prompt is not in the conversation, and nobody knows that now.
         if (attempt === 2) throw new Lost();
@@ -184,7 +221,10 @@ export class Connection extends DurableObject<Env> {
   }
 
   async #close(socket: WebSocket, id: string) {
-    if (this.#memory(socket).open.includes(id)) { await this.#session(id).close(this.ctx.id.name!); this.#forget(socket, id); }
+    this.#stopped(id);
+    await this.#inTurn(id, async () => {
+      if (this.#memory(socket).open.includes(id)) { await this.#session(id).close(this.ctx.id.name!); this.#forget(socket, id); }
+    });
     return {};
   }
 
@@ -200,11 +240,24 @@ export class Connection extends DurableObject<Env> {
   // Help.
 
   async #existing(id: string): Promise<SessionInfo> { const info = await this.#directory.get(id); if (!info) throw unknownSession(id); return info; }
-  #room(socket: WebSocket) { if (this.#memory(socket).open.length >= MAX_OPEN) throw new Refusal(-32603, `At most ${MAX_OPEN} sessions can be open. Close one first`); }
+  /** Keep a place for a session, until it is `taken` or the work ends. */
+  async #room<T>(socket: WebSocket, open: (taken: () => void) => Promise<T>): Promise<T> {
+    if (this.#memory(socket).open.length + this.#opening >= MAX_OPEN) throw new Refusal(-32603, `At most ${MAX_OPEN} sessions can be open. Close one first`);
+    let kept = 1;
+    const taken = () => { this.#opening -= kept; kept = 0; };
+    this.#opening++;
+    try { return await open(taken); } finally { taken(); }
+  }
+  #inTurn<T>(id: string, work: () => Promise<T>): Promise<T> {
+    const result = (this.#turns.get(id) ?? Promise.resolve()).then(work), end = result.catch(() => {}).then(() => { if (this.#turns.get(id) === end) this.#turns.delete(id); });
+    this.#turns.set(id, end);
+    return result;
+  }
+  #stopped(id: string) { this.#stops.set(id, (this.#stops.get(id) ?? 0) + 1); }
   #memory(socket: WebSocket): Memory { return socket.deserializeAttachment() as Memory; }
   #remember(socket: WebSocket, change: Partial<Memory>) { socket.serializeAttachment({ ...this.#memory(socket), ...change }); }
   #forget(socket: WebSocket, id: string) { this.#remember(socket, { open: this.#memory(socket).open.filter((o) => o !== id) }); }
-  #send(socket: WebSocket, message: object) { try { socket.send(JSON.stringify({ jsonrpc: "2.0", ...message })); } catch { /* it is closing */ } }
+  #send(socket: WebSocket, message: object) { const text = JSON.stringify({ jsonrpc: "2.0", ...message }); this.#unread += text.length; try { socket.send(text); } catch { /* it is closing */ } }
   get #user() { return this.ctx.id.name!.slice(0, this.ctx.id.name!.lastIndexOf("/")); }
   get #directory() { return this.env.DIRECTORY.getByName(this.#user); }
   #session(id: string) { return this.env.SESSION.getByName(`${this.#user}/${id}`); }
@@ -225,15 +278,20 @@ function place(params: Params) {
   if (Array.isArray(mcpServers) && mcpServers.length) throw invalid("Skymote does not connect to MCP servers");
 }
 
-/** What the model gets. Links are never opened. */
-function read(blocks: unknown): { text: string; links: boolean } {
-  if (!Array.isArray(blocks) || blocks.length === 0) throw invalid("`prompt` is empty");
+/** What the model gets. Links are never opened. The blocks are kept if they say more than the text, so that a replay shows them. */
+function read(given: unknown): { text: string; blocks?: ContentBlock[] } {
+  if (!Array.isArray(given) || given.length === 0) throw invalid("`prompt` is empty");
   let links = false;
-  const parts = blocks.map((b: Params) => {
-    if (b?.["type"] === "text" && typeof b["text"] === "string") return b["text"];
-    if (b?.["type"] === "resource_link" && typeof b["uri"] === "string" && typeof b["name"] === "string") { links = true; return `[${b["name"].replace(/[[\]]/g, "")}](${b["uri"]})`; }
+  const parts: string[] = [], blocks = given.map((b: Params): ContentBlock => {
+    if (b?.["type"] === "text" && typeof b["text"] === "string") { parts.push(b["text"]); return { type: "text", text: b["text"] }; }
+    if (b?.["type"] === "resource_link" && typeof b["uri"] === "string" && typeof b["name"] === "string") {
+      links = true;
+      parts.push(`[${b["name"].replace(/[[\]]/g, "")}](${b["uri"]})`);
+      const more = Object.fromEntries(["title", "description", "mimeType"].flatMap((k) => typeof b[k] === "string" ? [[k, b[k]]] : []));
+      return { type: "resource_link", name: b["name"], uri: b["uri"], ...more };
+    }
     throw invalid("Skymote takes only text and links");
   });
-  // Several blocks are kept as they are, so that a replay shows what was sent.
-  return { text: parts.join(links ? "\n" : ""), links: links || blocks.length > 1 };
+  if (JSON.stringify(blocks).length > MAX_BLOCKS) throw invalid("This prompt is too long");
+  return { text: parts.join(links ? "\n" : ""), ...(links || blocks.length > 1 ? { blocks } : {}) };
 }

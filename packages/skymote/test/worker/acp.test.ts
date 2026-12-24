@@ -7,8 +7,8 @@ const guards = Object.entries(SessionUpdate).filter(([name]) => name !== "isCust
 
 /** A client that remembers everything it was told, in order. */
 class Client {
-  readonly log: Message[] = []; #next = 0; #closed: number | undefined; readonly #socket: WebSocket; readonly name!: string;
-  private constructor(socket: WebSocket) { this.#socket = socket; socket.onmessage = (e) => { this.log.push(JSON.parse(String(e.data))); }; socket.onclose = (e) => { this.#closed = e.code; }; }
+  readonly log: Message[] = []; reads = true; #next = 0; #closed: number | undefined; readonly #socket: WebSocket; readonly name!: string;
+  private constructor(socket: WebSocket) { this.#socket = socket; socket.onmessage = (e) => { const m = JSON.parse(String(e.data)); if (m.method && m.id !== undefined) { if (this.reads) this.send({ jsonrpc: "2.0", id: m.id, error: { code: -32601, message: "unknown" } }); } else this.log.push(m); }; socket.onclose = (e) => { this.#closed = e.code; }; }
   static async open(greet = true) {
     const socket = new WebSocket(`${base.replace("http", "ws")}/acp`, { headers: { authorization: "Bearer test-token" } } as never), client = new Client(socket);
     await new Promise((ok, no) => { socket.onopen = ok; socket.onerror = no; });
@@ -26,6 +26,7 @@ class Client {
   idle(sessionId: string, from = 0) { return until("idle", async () => this.updates(sessionId, from).findLast((u) => u["sessionUpdate"] === "state_update" && u["state"] === "idle" && u["stopReason"])); }
   /** The messages as a client shows them after all updates. */
   view(sessionId: string, from = 0) { return view(this.updates(sessionId, from)); }
+  get closed() { return this.#closed; }
   async close() { this.#socket.close(); await until("close", async () => this.#closed !== undefined); }
 }
 function view(updates: Message[]) {
@@ -135,4 +136,49 @@ test("updates arrive after both objects slept", async () => {
 test("a session without a prompt is not kept", async () => {
   const c = await Client.open(), id = await c.new(); assert.ok((await raw("directory/x/age", id, 23 * 3_600_000)).at > Date.now()); assert.equal(await raw("directory/x/age", id, 2 * 3_600_000), "gone");
   await until("erased", async () => (await raw(`session/${id}/stored`)).tables.length === 0); await c.close();
+});
+
+test("a prompt over HTTP makes a new session an ordinary one", async () => {
+  const c = await Client.open(), id = await c.new(); await api("POST", `/sessions/${id}`, { text: "from outside" }); await c.idle(id); assert.equal(c.view(id).at(-1)!["text"], "from outside");
+  assert.equal((await c.ask("session/list"))["result"].sessions.find((s: any) => s.sessionId === id).title, "from outside"); assert.ok((await raw("directory/x/age", id, 48 * 3_600_000)).at > Date.now()); await c.close();
+});
+
+test("the end of a run arrives also if the session restarts before it is delivered", async () => {
+  const c = await Client.open(), id = await c.new(); await c.reply(c.prompt(id, "one")); await c.idle(id); const from = c.log.length;
+  await raw(`connection/${c.name}/break`, true); await api("POST", `/sessions/${id}`, { text: "two" }); await answer(id); await sleep(300); await raw(`session/${id}/restart`); await sleep(300); await raw(`connection/${c.name}/break`, false);
+  await api("GET", `/sessions/${id}`); assert.equal((await c.idle(id, from))["stopReason"], "end_turn"); assert.deepEqual(c.view(id, from).map((i) => i["text"]), ["two", "two"]); await c.close();
+});
+
+test("a client that cannot be told is dropped, and a replay that fails is an error", async () => {
+  const c = await Client.open(), id = await c.new(); await c.reply(c.prompt(id, "one")); await c.idle(id);
+  const d = await Client.open(); await raw(`connection/${d.name}/break`, true); const r = d.begin("session/resume", { sessionId: id, cwd: "/", replayFrom: { type: "start" } });
+  await until("the end", async () => d.closed === 1011 || d.log.some((m) => m["id"] === r && m["error"])); assert.ok(!d.log.some((m) => m["id"] === r && m["result"])); await raw(`connection/${d.name}/break`, false);
+  await c.close();
+});
+
+test("a prompt that was stopped before it arrived does not run", async () => {
+  const c = await Client.open(), id = await c.new(); await c.reply(c.prompt(id, "one")); await c.idle(id);
+  await raw(`session/${id}/failAt`, "insert"); const p = c.prompt(id, "never"); await sleep(100); c.send({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: id } }); await sleep(50); await raw(`session/${id}/failAt`, "");
+  assert.equal((await c.reply(p))["error"].code, -32800); await sleep(500); assert.ok(!(await api("GET", `/sessions/${id}`))["entries"].some((e: any) => e.text === "never")); await c.close();
+});
+
+test("a session opened twice at once stays open, and the limit holds for many at once", async () => {
+  const c = await Client.open(), id = await c.new(); await c.reply(c.prompt(id, "one")); await c.idle(id);
+  const d = await Client.open(), both = [d.begin("session/resume", { sessionId: id, cwd: "/", replayFrom: { type: "start" } }), d.begin("session/resume", { sessionId: id, cwd: "/", replayFrom: { type: "start" } })];
+  for (const b of both) assert.ok((await d.reply(b))["result"]); await d.reply(d.prompt(id, "two")); await d.idle(id);
+  const many = Array.from({ length: 40 }, () => d.begin("session/new", { cwd: "/" })), results = []; for (const m of many) results.push(await d.reply(m)); assert.equal(results.filter((r) => r["result"]).length, 31); await c.close(); await d.close();
+});
+
+test("prompts keep only what is known, and only so much of it", async () => {
+  const c = await Client.open(), id = await c.new(), link = { type: "resource_link", name: "n", uri: "https://example.org", title: "T" };
+  assert.equal((await c.ask("session/prompt", { sessionId: id, prompt: [link, { ...link, description: "x".repeat(600_000) }] }))["error"].code, -32602);
+  await c.ask("session/prompt", { sessionId: id, prompt: [{ ...link, _meta: { big: "x".repeat(600_000) }, other: 1 }] }); await c.idle(id);
+  const d = await Client.open(); await d.ask("session/resume", { sessionId: id, cwd: "/", replayFrom: { type: "start" } }); assert.deepEqual(d.updates(id)[0]!["content"], [link]); await c.close(); await d.close();
+});
+
+test("a client that does not read is dropped instead of filling the memory; one that does gets everything", async () => {
+  const c = await Client.open(), id = await c.new(); for (let i = 0; i < 8; i++) { const from = c.log.length; await c.reply(c.prompt(id, `${i} ${"x".repeat(150_000)}`)); await c.idle(id, from); }
+  const d = await Client.open(); assert.ok((await d.ask("session/resume", { sessionId: id, cwd: "/", replayFrom: { type: "start" } }))["result"]); assert.equal(d.view(id).filter((i) => i["id"].startsWith("user")).length, 8);
+  const slow = await Client.open(); slow.reads = false; slow.begin("session/resume", { sessionId: id, cwd: "/", replayFrom: { type: "start" } }); await until("the drop", async () => slow.closed === 1011, 40_000);
+  assert.ok(slow.updates(id).length < d.updates(id).length); await c.close(); await d.close();
 });

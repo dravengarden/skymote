@@ -401,14 +401,23 @@ subscriber what it was told, and sends the difference to what is true now. A rep
 nothing. So a replay during work needs no separate buffer, and a slow client gets fewer, larger pieces. A subscription ends with
 the socket, or when a delivery finds the Connection gone.
 
+- **After a crash** the Session tells everyone again what happened since the last moment at which everyone had everything. That
+  moment is stored before Pi gets a prompt, and removed only after the end of the run was delivered. A durable job wakes the
+  object for that if nothing else does.
+- **A client that cannot be told is dropped:** its socket is closed. It connects again and asks for a replay. It is never left
+  connected without updates.
+- **A client that does not read** would fill the memory of its Connection, because a socket accepts everything. So after
+  500,000 characters the Connection sends the request `_skymote/read` and waits up to 25 s for any response. A client that does
+  not know the method answers with an error, which is enough.
+
 | Part | How |
 |---|---|
 | Message IDs | `e<entry>` for a prompt, `t<task>` for an answer, `t<task>/<call>` for a tool call. Streaming and final text share one |
 | `session/new` | Creates the session in the directory as `new`. The first prompt makes it an ordinary one, named after its first line |
 | `session/prompt` | Answered when the prompt is in the conversation. `idempotencyKey` becomes Pi's operation id, which Pi remembers as long as the session: the same key gives the same answer, also after a restart |
-| Prompt during work | It waits, and joins the run at its next step. Cancel drops it, and its request ends as cancelled |
+| Prompt during work | It waits, and joins the run at its next step. Cancel drops it, and its request ends as cancelled. A prompt that was cancelled before it reached the Session never runs |
 | An outcome we do not know | The socket is closed instead of answering with an error, because an error would mean that the prompt did not arrive |
-| Content | Text and links. Links are never fetched. Anything else is refused, and so are MCP servers |
+| Content | Text and links, at most 500,000 characters as JSON. Links are never fetched. Unknown fields are dropped. Anything else is refused, and so are MCP servers |
 | Working directory | Only `/` |
 | `session/close`, `session/delete` | They end the work. Everybody who watches gets the final state first |
 

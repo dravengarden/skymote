@@ -90,6 +90,10 @@ function stepsOf(live: Live): string {
   }).join("\n");
 }
 
+type Version = { readonly version: number; readonly update: StateUpdate };
+/** `stopped` is the last time that work was stopped by the user, although other work went on at once. Each client has to know. */
+export type State = Version & { readonly stopped?: Version };
+
 /** What a feed reads from the session. */
 export interface Source {
   /** Entries after `after`, the oldest first. `more` if there are others behind them. */
@@ -97,7 +101,7 @@ export interface Source {
   /** The newest view of the current or last run, if there was one since the object woke up. */
   readonly view: ConversationView | undefined;
   /** What the session does. The version changes with it. */
-  readonly state: { readonly version: number; readonly update: StateUpdate };
+  readonly state: State;
 }
 
 /**
@@ -109,9 +113,10 @@ export class Feed {
   #last: number; #behind: boolean; #known: boolean; #replay: boolean;
   #state: number | undefined; #partial = { id: "", thought: "", text: "" }; #steps = "";
 
-  /** `last` is the newest entry the client has. With `replay` it is told when it has everything. */
-  constructor(source: Source, last: number, replay = false) {
-    this.#source = source; this.#last = last; this.#replay = this.#behind = replay; this.#known = last === 0;
+  /** `last` is the newest entry the client has. With `replay` it is told when it has everything. If it is `behind`, no call was open at `last`. */
+  constructor(source: Source, last: number, options: { replay?: boolean; behind?: boolean } = {}) {
+    const { replay = false, behind = replay } = options;
+    this.#source = source; this.#last = last; this.#replay = replay; this.#behind = behind; this.#known = behind || last === 0;
   }
 
   /** The next updates, or none if the client has everything. */
@@ -140,10 +145,10 @@ export class Feed {
   get replaying() { return this.#replay; }
 
   #newState(): SessionUpdate[] {
-    const { version, update } = this.#source.state;
-    if (version === this.#state) return [];
+    const { version, update, stopped } = this.#source.state, known = this.#state;
+    if (version === known) return [];
     this.#state = version;
-    return [...(update.state === "idle" ? this.#transcript.abandon() : []), { sessionUpdate: "state_update", ...update } as SessionUpdate];
+    return [...(stopped && known !== undefined && stopped.version > known ? [{ sessionUpdate: "state_update", ...stopped.update } as SessionUpdate] : []), ...(update.state === "idle" ? this.#transcript.abandon() : []), { sessionUpdate: "state_update", ...update } as SessionUpdate];
   }
 
   #live(view: ConversationView): SessionUpdate[] {

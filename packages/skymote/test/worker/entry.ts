@@ -51,6 +51,10 @@ export class Session extends RealSession {
   }
   readonly #boot = crypto.randomUUID();
   boot() { return this.#boot; }
+  // Failures on request. They are over after a restart.
+  #fail = "";
+  failAt(point: string) { this.#fail = point; }
+  override async insert(...args: Parameters<RealSession["insert"]>) { if (this.#fail === "insert") throw new Error("insert fails"); return super.insert(...args); }
   subscribers() { return this.ctx.storage.kv.get("subscribers") ?? []; }
   holdTimer() { setTimeout(() => {}, 60_000); }
   restart() { setTimeout(() => this.ctx.abort("restart"), 0); }
@@ -84,6 +88,9 @@ let connection = "";
 export class Connection extends RealConnection {
   readonly #boot = crypto.randomUUID();
   boot() { return this.#boot; }
+  static #broken = false;
+  break(broken: boolean) { Connection.#broken = broken; }
+  override async deliver(...args: Parameters<RealConnection["deliver"]>) { if (Connection.#broken) throw new Error("delivery fails"); return super.deliver(...args); }
   override fetch() { connection = this.ctx.id.name!; return super.fetch(); }
   /** What a delivery to a client that left finds. */
   async stored() { return (await this.ctx.storage.list()).size; }

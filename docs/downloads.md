@@ -81,6 +81,9 @@ The byte limits are rough on purpose. The runner writes its counters to disk eve
 crash can forget that much. A new sandbox starts from zero; the limit per day bounds that. When a limit is reached, the
 connection is closed, and new requests get 403 with the reason.
 
+The two outlets are outside of `skymote.slice` and have limits of their own (one core, 128 MiB, 32 threads). Hawk sends connections through
+its proxy only from `system.slice` and `user.slice`. In `skymote.slice` they reached nothing, which the first live test found and the VM test cannot.
+
 Service, path, status and bytes go to the journal. The gateway is **off by default** in the NixOS module, and then none
 of its units and sockets exist.
 

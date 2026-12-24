@@ -232,8 +232,11 @@ in {
         ProtectSystem = "strict";
         ProtectHome = true;
         PrivateDevices = true;
-        Slice = "skymote.slice";
+        # Not in skymote.slice. A machine may route by control group, and Hawk's proxy serves only system.slice and user.slice.
+        CPUQuota = "100%";
+        CPUWeight = 20;
         MemoryMax = "128M";
+        TasksMax = 32;
         RestrictAddressFamilies = [ "AF_UNIX" "AF_INET" "AF_INET6" ];
       };
     }) outlets;

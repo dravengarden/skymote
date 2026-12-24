@@ -1,10 +1,13 @@
 import type { CodemodeRemote } from "@earendil-works/pi-codemode/portable";
+import type { Connection } from "./acp/connection.ts";
 import type { Directory } from "./directory.ts";
 import type { Session } from "./session.ts";
 
 export interface Env {
   readonly SESSION: DurableObjectNamespace<Session>;
   readonly DIRECTORY: DurableObjectNamespace<Directory>;
+  /** One object per open ACP connection, named `<user>/<random>`. */
+  readonly CONNECTION: DurableObjectNamespace<Connection>;
   /** `CodemodeSandbox` of the script Worker. */
   readonly SCRIPT: { getByName(name: string): CodemodeRemote };
   readonly AI: Ai;

@@ -12,7 +12,11 @@
   "durable_objects": { "bindings": [
     { "name": "SESSION", "class_name": "Session" },
     { "name": "DIRECTORY", "class_name": "Directory" },
+    { "name": "CONNECTION", "class_name": "Connection" },
     { "name": "SCRIPT", "class_name": "CodemodeSandbox", "script_name": "skymote-script" }
   ] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Session", "Directory"] }]
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Session", "Directory"] },
+    { "tag": "v2", "new_sqlite_classes": ["Connection"] }
+  ]
 }

@@ -1,22 +1,25 @@
 import type { Store } from "@skymote/sandbox";
 
 export const DAY_MS = 86_400_000;
-export const DIRECTORY_LIMITS = { sessionActiveMs: 60 * 60_000, dayActiveMs: 300 * 60_000, expireMs: 30 * DAY_MS, keepDaysMs: 365 * DAY_MS, page: 50, deleteBatch: 20 };
+export const DIRECTORY_LIMITS = { sessionActiveMs: 60 * 60_000, dayActiveMs: 300 * 60_000, expireMs: 30 * DAY_MS, unusedMs: DAY_MS, keepDaysMs: 365 * DAY_MS, page: 50, deleteBatch: 20 };
 export type DirectoryLimits = typeof DIRECTORY_LIMITS;
 export type SessionInfo = { id: string; title: string; createdAt: number; updatedAt: number; pinned: boolean; bytes: number; activeMs: number };
 export type Expiry = "gone" | { readonly at: number };
 
 const FIELDS = "id, title, created_at, updated_at, pinned, bytes, active_ms";
+/** A session is `new` until its first prompt. Then it is not listed yet, and it does not live long. */
+export const NEW_TITLE = "";
 /** Every statement of the directory. A test checks that none of them scans a table. */
 export const DIRECTORY_SQL = {
-  add: "INSERT INTO sessions (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)",
-  get: `SELECT ${FIELDS} FROM sessions WHERE id = ? AND state = 'active'`,
+  add: "INSERT INTO sessions (id, title, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+  get: `SELECT ${FIELDS}, state FROM sessions WHERE id = ? AND state <> 'deleting'`,
+  begin: "UPDATE sessions SET state = 'active', updated_at = ?, title = CASE title WHEN '' THEN ? ELSE title END WHERE id = ? AND state = 'new'",
   newest: `SELECT ${FIELDS} FROM sessions WHERE state = 'active' ORDER BY updated_at DESC, id DESC LIMIT ?`,
   older: `SELECT ${FIELDS} FROM sessions WHERE state = 'active' AND (updated_at, id) < (?, ?) ORDER BY updated_at DESC, id DESC LIMIT ?`,
-  rename: "UPDATE sessions SET title = ? WHERE id = ? AND state = 'active'",
-  pin: "UPDATE sessions SET pinned = ? WHERE id = ? AND state = 'active'",
-  touch: "UPDATE sessions SET updated_at = ?, bytes = ?, active_ms = active_ms + ? WHERE id = ? AND state = 'active'",
-  markDeleting: "UPDATE sessions SET state = 'deleting' WHERE id = ? AND state = 'active'",
+  rename: "UPDATE sessions SET title = ? WHERE id = ? AND state <> 'deleting'",
+  pin: "UPDATE sessions SET pinned = ? WHERE id = ? AND state <> 'deleting'",
+  touch: "UPDATE sessions SET updated_at = ?, bytes = ?, active_ms = active_ms + ? WHERE id = ? AND state <> 'deleting'",
+  markDeleting: "UPDATE sessions SET state = 'deleting' WHERE id = ? AND state <> 'deleting'",
   deleting: "SELECT id FROM sessions WHERE state = 'deleting' AND id > ? ORDER BY id LIMIT ?",
   remove: "DELETE FROM sessions WHERE id = ? AND state = 'deleting'",
   day: "SELECT active_ms FROM days WHERE day = ?",
@@ -40,11 +43,14 @@ export class SessionList {
     this.#store = store; this.#limits = { ...DIRECTORY_LIMITS, ...options.limits }; this.#now = options.now ?? Date.now;
     store.sql.exec(DIRECTORY_SCHEMA);
   }
-  create(title: string): SessionInfo {
+  /** Without a title the session is new. */
+  create(title = NEW_TITLE): SessionInfo {
     const id = crypto.randomUUID(), now = this.#now();
-    this.#rows(DIRECTORY_SQL.add, id, title.slice(0, 200), now, now);
+    this.#rows(DIRECTORY_SQL.add, id, title.slice(0, 200), title === NEW_TITLE ? "new" : "active", now, now);
     return this.get(id)!;
   }
+  /** The first prompt of a new session. It names the session unless that was done before. */
+  begin(id: string, title: string): SessionInfo | undefined { this.#rows(DIRECTORY_SQL.begin, this.#now(), title.slice(0, 200), id); return this.get(id); }
   get(id: string): SessionInfo | undefined { const row = this.#rows(DIRECTORY_SQL.get, id)[0]; return row && info(row); }
   /** Newest first. `next` continues after the last session of this page. */
   page(after?: string): { sessions: SessionInfo[]; next?: string } {
@@ -76,9 +82,9 @@ export class SessionList {
 
   /** When a session expires. If that is now, it is marked for deletion. */
   expire(id: string): Expiry {
-    const session = this.get(id), now = this.#now();
-    if (!session) return "gone";
-    const at = (session.pinned ? now : session.updatedAt) + this.#limits.expireMs;
+    const row = this.#rows(DIRECTORY_SQL.get, id)[0], now = this.#now();
+    if (!row) return "gone";
+    const session = info(row), at = (session.pinned ? now : session.updatedAt) + (row["state"] === "new" ? this.#limits.unusedMs : this.#limits.expireMs);
     if (at > now) return { at };
     this.markDeleting(id);
     return "gone";

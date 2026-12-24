@@ -9,7 +9,8 @@ export class Directory extends DurableObject<Env> {
   #list?: SessionList;
   protected get list() { return (this.#list ??= new SessionList(this.ctx.storage, { limits: this.limits })); }
 
-  create(title: string) { return this.list.create(title); }
+  create(title?: string) { return this.list.create(title); }
+  begin(id: string, title: string) { return this.list.begin(id, title) ?? null; }
   get(id: string) { return this.list.get(id) ?? null; }
   page(after?: string) { return this.list.page(after); }
   rename(id: string, title: string) { this.list.rename(id, title); }

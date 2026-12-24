@@ -1,5 +1,5 @@
 //! All sandboxes of this machine: their directories, virtual machines and commands.
-use crate::{config::Config, vm::{LARGEST_FILE, LARGEST_OUTPUT, Vm, ask}};
+use crate::{config::Config, downloads::Downloads, vm::{LARGEST_FILE, LARGEST_OUTPUT, Vm, ask}};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -63,6 +63,7 @@ pub struct Machine {
     vms: Mutex<HashMap<String, Running>>,
     ops: SyncMutex<HashMap<Name, Arc<Op>>>,
     writes: SyncMutex<VecDeque<(Name, Arc<OnceCell<()>>)>>,
+    downloads: Option<Arc<Downloads>>,
 }
 
 /// Enough for all writes that can still be repeated: a lost connection is replaced within seconds.
@@ -92,7 +93,8 @@ impl Machine {
         let unfinished = config.state_dir.join("unfinished");
         let _ = fs::remove_dir_all(&unfinished);
         fs::create_dir(unfinished)?;
-        Ok(Arc::new(Self { config, vms: Mutex::default(), ops: SyncMutex::default(), writes: SyncMutex::default() }))
+        let downloads = config.downloads.clone().map(|socket| Downloads::new(socket, &config));
+        Ok(Arc::new(Self { downloads, config, vms: Mutex::default(), ops: SyncMutex::default(), writes: SyncMutex::default() }))
     }
 
     fn home(&self, id: &str) -> PathBuf { self.config.state_dir.join("boxes").join(id) }
@@ -268,6 +270,8 @@ impl Machine {
     async fn execute_in(&self, name: &Name, op: &Op, request: RunRequest, socket: &Path) -> Answer<Outcome> {
         let ops = self.home(&name.0).join("ops");
         self.mark(name).map_err(broken)?;
+        // Open while commands run, and never a reason to keep the virtual machine.
+        let _downloads = self.downloads.as_ref().map(|d| d.serve(&name.0, socket, &self.home(&name.0)));
         let end = Instant::now() + Duration::from_millis(request.timeout_ms) + Duration::from_secs(25);
         let message = json!({ "do": "run", "command": request.command, "cwd": request.cwd, "timeout_ms": request.timeout_ms });
         let unwatched = async {

@@ -1,19 +1,23 @@
-# The skymote runner as a NixOS service. Three programs, each with only what it needs:
+# The skymote runner as a NixOS service. Programs, each with only what it needs:
 #   skymote-runner  starts virtual machines; reaches no network and sees no file of the host
 #   skymote-tunnel  cloudflared; reaches Cloudflare's tunnel servers and the runner's port, nothing else
 #   skymote-keys    fetches Cloudflare's public keys, so that the runner needs no network
+# and, only if downloads are allowed, two more:
+#   skymote-fetch@  reads what sandboxes ask of npm and GitHub, one process per connection; reaches only the two outlets
+#   skymote-outlet-npm, skymote-outlet-git  copy bytes to one fixed address each
 { config, lib, pkgs, ... }:
 let
   cfg = config.services.skymote-runner;
   packages = import ./packages.nix pkgs;
   runner = lib.getExe packages.runner;
-  settings = (pkgs.formats.toml { }).generate "runner.toml" {
+  settings = (pkgs.formats.toml { }).generate "runner.toml" ({
     state_dir = "/var/lib/skymote-runner";
     run_dir = "/run/skymote-runner";
     token = { keys_file = "/run/skymote-keys/keys.json"; inherit (cfg.token) issuer audience subject; };
     image = { firecracker = cfg.firecracker; kernel = "${packages.guest-kernel}/vmlinux"; root = "${packages.guest-root}"; mkfs = "${pkgs.e2fsprogs}/bin/mkfs.ext4"; };
     inherit (cfg) limits;
-  };
+  } // lib.optionalAttrs cfg.downloads.enable { downloads = "/run/skymote-fetch/socket"; });
+  outlets = { npm = "registry.npmjs.org:443"; git = "github.com:443"; };
   hardened = {
     CapabilityBoundingSet = "";
     AmbientCapabilities = "";
@@ -56,6 +60,11 @@ in {
     memoryMax = mkOption { type = types.str; default = "9G"; description = "For all sandboxes together."; };
     cpuQuota = mkOption { type = types.str; default = "800%"; description = "For all sandboxes together."; };
     firecracker = mkOption { type = types.str; default = lib.getExe' pkgs.firecracker "firecracker"; defaultText = "firecracker"; internal = true; description = "Replaced only by tests."; };
+    downloads = {
+      enable = mkEnableOption "npm packages and public GitHub repositories in sandboxes. Read docs/downloads.md first: such a sandbox must not hold secrets";
+      certificates = mkOption { type = types.path; default = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"; defaultText = "the bundle of nixpkgs"; description = "Authorities that may vouch for npm and GitHub."; };
+      fetch = mkOption { type = types.str; default = "${packages.runner.fetch}/bin/skymote-fetch"; defaultText = "skymote-fetch"; internal = true; description = "Replaced only by tests."; };
+    };
     tunnel = {
       enable = mkEnableOption "the connection to Cloudflare" // { default = true; };
       tokenFile = mkOption { type = types.strMatching "/.*"; description = "File with the token of the tunnel, readable by root. A string, because Nix copies a path into its store, which everybody can read."; };
@@ -63,7 +72,7 @@ in {
     };
   };
 
-  config = lib.mkIf cfg.enable {
+  config = lib.mkIf cfg.enable (lib.mkMerge [ {
     assertions = [{ assertion = !(cfg.tunnel.enable && lib.hasPrefix builtins.storeDir cfg.tunnel.tokenFile); message = "services.skymote-runner.tunnel.tokenFile must not be in the Nix store"; }];
 
     users.users.skymote-runner = { isSystemUser = true; group = "skymote-runner"; extraGroups = [ "kvm" ]; };
@@ -79,9 +88,9 @@ in {
     systemd.services.skymote-runner = {
       description = "skymote sandboxes";
       wantedBy = [ "multi-user.target" ];
-      requires = [ "skymote-runner.socket" ];
+      requires = [ "skymote-runner.socket" ] ++ lib.optional cfg.downloads.enable "skymote-fetch.socket";
       wants = [ "skymote-keys.service" ];
-      after = [ "skymote-runner.socket" "skymote-keys.service" ];
+      after = [ "skymote-runner.socket" "skymote-keys.service" ] ++ lib.optional cfg.downloads.enable "skymote-fetch.socket";
       confinement = { enable = true; mode = "full-apivfs"; binSh = null; };
       serviceConfig = hardened // {
         ExecStart = "${runner} serve ${settings}";
@@ -93,7 +102,7 @@ in {
         StateDirectoryMode = "0700";
         RuntimeDirectory = "skymote-runner";
         RuntimeDirectoryMode = "0700";
-        BindReadOnlyPaths = [ "/run/skymote-keys" ];
+        BindReadOnlyPaths = [ "/run/skymote-keys" ] ++ lib.optional cfg.downloads.enable "/run/skymote-fetch";
         BindPaths = [ "/dev/kvm" ];
         DevicePolicy = "closed";
         DeviceAllow = [ "/dev/kvm rw" ];
@@ -165,5 +174,64 @@ in {
         RestartSec = 5;
       };
     };
-  };
+  } (lib.mkIf cfg.downloads.enable {
+    users.users.skymote-fetch = { isSystemUser = true; group = "skymote-fetch"; };
+    users.groups.skymote-fetch = { };
+
+    # systemd owns the sockets, so their paths stay the same when a program restarts.
+    systemd.sockets = {
+      skymote-fetch = {
+        wantedBy = [ "sockets.target" ];
+        socketConfig = { ListenStream = "/run/skymote-fetch/socket"; SocketMode = "0660"; SocketGroup = "skymote-runner"; Accept = true; MaxConnections = 64; TriggerLimitIntervalSec = 0; };
+      };
+    } // lib.mapAttrs' (name: address: lib.nameValuePair "skymote-outlet-${name}" {
+      wantedBy = [ "sockets.target" ];
+      socketConfig = { ListenStream = "/run/skymote-outlet/${name}"; SocketMode = "0660"; SocketGroup = "skymote-fetch"; };
+    }) outlets;
+
+    systemd.services = {
+      # Reads what hostile programs wrote. It has no network: taken over, it reaches the two outlets and nothing else.
+      "skymote-fetch@" = {
+        description = "A sandbox's connection to npm or GitHub";
+        requires = [ "skymote-outlet-npm.socket" "skymote-outlet-git.socket" ];
+        after = [ "skymote-outlet-npm.socket" "skymote-outlet-git.socket" ];
+        unitConfig.CollectMode = "inactive-or-failed";
+        confinement = { enable = true; mode = "full-apivfs"; binSh = null; packages = [ cfg.downloads.certificates ]; };
+        serviceConfig = hardened // {
+          ExecStart = "${cfg.downloads.fetch} /run/skymote-outlet/npm /run/skymote-outlet/git ${cfg.downloads.certificates}";
+          StandardInput = "socket";
+          StandardOutput = "journal";
+          StandardError = "journal";
+          User = "skymote-fetch";
+          Group = "skymote-fetch";
+          Slice = "skymote.slice";
+          BindReadOnlyPaths = [ "/run/skymote-outlet" ];
+          PrivateNetwork = true;
+          PrivateDevices = true;
+          PrivateTmp = false; # its /tmp would be on the disk of the host
+          LimitFSIZE = 0; # it never writes a file
+          RestrictAddressFamilies = [ "AF_UNIX" ];
+          MemoryMax = "64M";
+          TasksMax = 8;
+          RuntimeMaxSec = 600;
+          OOMScoreAdjust = 800;
+        };
+      };
+    } // lib.mapAttrs' (name: address: lib.nameValuePair "skymote-outlet-${name}" {
+      description = "The way from sandboxes to ${address}";
+      requires = [ "skymote-outlet-${name}.socket" ];
+      after = [ "skymote-outlet-${name}.socket" "network-online.target" ];
+      wants = [ "network-online.target" ];
+      serviceConfig = builtins.removeAttrs hardened [ "IPAddressDeny" ] // {
+        ExecStart = "${config.systemd.package}/lib/systemd/systemd-socket-proxyd --connections-max=64 --exit-idle-time=10min ${address}";
+        DynamicUser = true;
+        ProtectSystem = "strict";
+        ProtectHome = true;
+        PrivateDevices = true;
+        Slice = "skymote.slice";
+        MemoryMax = "128M";
+        RestrictAddressFamilies = [ "AF_UNIX" "AF_INET" "AF_INET6" ];
+      };
+    }) outlets;
+  }) ]);
 }

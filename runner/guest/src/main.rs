@@ -1,5 +1,7 @@
 //! The only program of ours inside a sandbox's virtual machine. It is process 1, runs commands as an ordinary user and
 //! answers the runner over vsock. The runner does not trust it: whatever runs here may have taken it over.
+mod downloads;
+
 use serde::{Deserialize, Serialize};
 use std::ffi::CString;
 use std::fs::{self, File};
@@ -203,6 +205,7 @@ fn run_in(group: &str, command: &str, cwd: Option<&str>, timeout: Duration, clie
     c(command)?;
     let mut builder = Command::new("/bin/bash");
     builder.arg("-c").arg(command).env_clear().envs([("HOME", "/work"), ("PATH", "/bin"), ("LANG", "C.UTF-8"), ("TMPDIR", "/tmp"), ("USER", "agent")]);
+    if downloads::allowed() { builder.envs(downloads::SETTINGS); }
     builder.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     unsafe {
         builder.pre_exec(move || {
@@ -296,22 +299,21 @@ fn power_off() -> ! {
     }
 }
 
-fn listen() -> io::Result<()> {
+/// Accept connections of the runner on one port, for ever.
+fn listen(port: u32, each: fn(File)) -> io::Result<()> {
     let listener = unsafe {
         let s = check(libc::socket(libc::AF_VSOCK, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0))?;
         let mut address: libc::sockaddr_vm = std::mem::zeroed();
         address.svm_family = libc::AF_VSOCK as _;
         address.svm_cid = libc::VMADDR_CID_ANY;
-        address.svm_port = PORT;
+        address.svm_port = port;
         check(libc::bind(s, (&raw const address).cast(), size_of::<libc::sockaddr_vm>() as _))?;
         check(libc::listen(s, 64))?;
         s
     };
     loop {
         let client = check(unsafe { libc::accept4(listener, std::ptr::null_mut(), std::ptr::null_mut(), libc::SOCK_CLOEXEC) })?;
-        let stream = unsafe { File::from_raw_fd(client) };
-        // A new thread each time: `as_user` changes the thread for good.
-        std::thread::spawn(move || if let Err(e) = serve(stream) { eprintln!("skymote-guest: {e}") });
+        each(unsafe { File::from_raw_fd(client) });
     }
 }
 
@@ -323,7 +325,13 @@ fn main() {
     // Process 1 only collects ended processes; a child does the work, so the two never take each other's children.
     let worker = unsafe { libc::fork() };
     if worker == 0 {
-        if let Err(e) = listen() { eprintln!("skymote-guest: {e}"); }
+        if downloads::allowed() {
+            if let Err(e) = downloads::listen() { eprintln!("skymote-guest: {e}"); }
+            std::thread::spawn(|| listen(downloads::PORT, downloads::add));
+        }
+        // A new thread each time: `as_user` changes the thread for good.
+        let each = |stream| { std::thread::spawn(move || if let Err(e) = serve(stream) { eprintln!("skymote-guest: {e}") }); };
+        if let Err(e) = listen(PORT, each) { eprintln!("skymote-guest: {e}"); }
         std::process::exit(1);
     }
     loop {

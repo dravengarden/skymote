@@ -32,7 +32,7 @@ impl Vm {
         let rate = limits.disk_mib_per_second * 1024 * 1024;
         let limiter = json!({ "bandwidth": { "size": rate, "refill_time": 1000 }, "ops": { "size": 20_000, "refill_time": 1000 } });
         let settings = json!({
-            "boot-source": { "kernel_image_path": config.image.kernel, "boot_args": "8250.nr_uarts=0 quiet reboot=k panic=1 root=/dev/vda ro rootfstype=erofs init=/init random.trust_cpu=on" },
+            "boot-source": { "kernel_image_path": config.image.kernel, "boot_args": format!("8250.nr_uarts=0 quiet reboot=k panic=1 root=/dev/vda ro rootfstype=erofs init=/init random.trust_cpu=on{}", if config.downloads.is_some() { " downloads=1" } else { "" }) },
             "drives": [
                 { "drive_id": "root", "path_on_host": config.image.root, "is_root_device": true, "is_read_only": true, "cache_type": "Unsafe", "io_engine": "Sync", "rate_limiter": limiter },
                 { "drive_id": "disk", "path_on_host": disk, "is_root_device": false, "is_read_only": false, "cache_type": "Unsafe", "io_engine": "Sync", "rate_limiter": limiter },
@@ -66,20 +66,20 @@ impl Vm {
     }
 }
 
-/// Connect to the program inside, waiting for the machine to start.
-async fn connect(socket: &Path) -> std::io::Result<BufReader<UnixStream>> {
+/// Connect to a port of the program inside, waiting for the machine to start.
+pub async fn connect(socket: &Path, port: u32, pause: Duration) -> std::io::Result<BufReader<UnixStream>> {
     let end = Instant::now() + BOOT;
     loop {
         let attempt = async {
             let mut stream = BufReader::new(UnixStream::connect(socket).await?);
-            stream.write_all(b"CONNECT 1\n").await?;
+            stream.write_all(format!("CONNECT {port}\n").as_bytes()).await?;
             let line = line(&mut stream, 64).await?;
             if line.starts_with("OK ") { Ok(stream) } else { Err(std::io::Error::other("not ready")) }
         };
         match timeout(Duration::from_secs(2), attempt).await {
             Ok(Ok(stream)) => return Ok(stream),
             _ if Instant::now() > end || !socket.parent().is_some_and(Path::exists) => return Err(std::io::Error::other("the sandbox did not start, or was ended")),
-            _ => sleep(Duration::from_millis(20)).await,
+            _ => sleep(pause).await,
         }
     }
 }
@@ -92,7 +92,7 @@ async fn line(stream: &mut BufReader<UnixStream>, longest: u64) -> std::io::Resu
 
 /// One request to the program inside. Dropping the future closes the connection, which stops a command.
 pub async fn ask(socket: &Path, request: &serde_json::Value, data: &[u8], largest: usize) -> std::io::Result<Reply> {
-    let mut stream = connect(socket).await?;
+    let mut stream = connect(socket, 1, Duration::from_millis(20)).await?;
     stream.write_all(format!("{request}\n").as_bytes()).await?;
     stream.write_all(data).await?;
     let mut reply: Reply = serde_json::from_str(&line(&mut stream, 64 * 1024).await?)?;

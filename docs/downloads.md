@@ -1,8 +1,7 @@
-# Downloads in sandboxes: proposal (v2)
+# Downloads in sandboxes
 
-Status: proposed on 2026-12-24, not approved and not built. Today a sandbox has no network (see `design.md`, section 5.2).
-v1 was reviewed twice: security by Claude Opus, function and reliability by Astra 6.3 Max. Both asked for changes. This version has them,
-and nobody has reviewed it since.
+Status: built and tested in a virtual machine on 2026-12-24, not yet active on Hawk. The first version of this design was
+reviewed twice: security by Claude Opus, function and reliability by Astra 6.3 Max. Both asked for changes, which are made.
 
 **Goal.** `npm install` and `git clone` of public repositories work in a sandbox. Nothing else becomes reachable. Files cannot
 be uploaded anywhere. A slow hidden channel remains (see "What remains"), so **a sandbox with downloads must not hold secrets.**
@@ -37,9 +36,8 @@ npm, git ─▶ loopback in the VM ─▶ init ─▶ vsock ─▶ runner ─▶
 Everything after the runner is connected by Unix sockets that systemd owns, so their paths survive restarts.
 
 - **Firecracker keeps its rules.** It may not connect to anything, so the guest cannot open a connection to the host. The
-  runner opens connections to a second vsock port of the guest and keeps 4 waiting. When a program in the guest connects, init
-  pairs it with a waiting one and sends one byte that names the service. The runner then connects to `skymote-fetch` and opens a
-  replacement.
+  runner opens 16 connections to a second vsock port of the guest. When a program in the guest connects, init
+  pairs it with a waiting one and sends one byte that names the service. Only then does the runner connect to `skymote-fetch`.
 - **The runner keeps its rules.** No network, and it does not read HTTP. It counts bytes and owns the lifetime.
 - **`skymote-fetch@`** is a new Rust program and the only one that reads hostile HTTP. systemd starts **one process per connection**, so
   one sandbox cannot use it to reach another. It has its own user, no network, no secrets and no files of the host.
@@ -65,8 +63,8 @@ of 17 s for the same small project. HTTP decides where a message ends, because F
 one direction only. When the guest's side ends, all is closed; when the other side ends, the rest is delivered first.
 
 **Lifetime.** Connections are served only while a command runs in the sandbox, and are closed when its last command ends, is stopped or
-times out. They belong to one start of the virtual machine. They never count as use, so they do not keep it alive. If the guest
-closes waiting connections early, the runner replaces them after a growing pause.
+times out. They belong to one start of the virtual machine. They never count as use, so they do not keep it alive. The runner
+opens each of the 16 again at most once a second, and after a growing pause if the guest closes it unused.
 
 | Limit | Default | Enforced by |
 |---|---|---|
@@ -79,9 +77,9 @@ closes waiting connections early, the runner replaces them after a growing pause
 | Time without data, one request | 60 s, 5 min | `skymote-fetch` |
 | Life and memory of one process | 10 min, 64 MiB | systemd |
 
-The runner writes counters to disk and reserves an amount before it passes data on, so neither a restart nor parallel
-connections give more. A new sandbox starts from zero; the limit per day bounds that. When a limit is reached, the connection
-is closed, the reason is in the command's result, and new requests get 403.
+The byte limits are rough on purpose. The runner writes its counters to disk every 16 MiB and when the last command ends, so a
+crash can forget that much. A new sandbox starts from zero; the limit per day bounds that. When a limit is reached, the
+connection is closed, and new requests get 403 with the reason.
 
 Service, path, status and bytes go to the journal. The gateway is **off by default** in the NixOS module, and then none
 of its units and sockets exist.
@@ -118,17 +116,12 @@ With a throwaway gateway on Hawk, outside a sandbox and without the runner:
 | `git clone` with `https://`, `git@` and `ssh://` addresses, with and without `.git` | Works |
 | `git push`, a private repository | Refused by us; refused by GitHub |
 
-Not tried: everything between the sandbox and `skymote-fetch`, one process per connection, a redirect after a rename.
+The real `skymote-fetch`, still outside a sandbox: 72 packages in 36 s, and all of `git/git` (331 MB) in 36 s.
 
-## Work
+The VM test (`nix/tests.nix`) covers the rest with local copies of npm and GitHub. It found one mistake: `skymote-fetch` could write
+to a `/tmp` on the host's disk. It can write no file now.
 
-1. `skymote-fetch` with unit tests for paths, framing, headers and limits.
-2. The way through init and runner, with counters and lifetime.
-3. NixOS module and VM test against local copies of npm and GitHub:
-   - npm and git work, also after a restart of any part, and a broken answer is noticed.
-   - Push, publish, other hosts, a request that never ends, endless reconnecting and a full quota fail as described.
-   - A hostile program in place of `skymote-fetch` reaches neither a listener on all addresses at port 443, nor the local network, nor DNS,
-     nor another sandbox's connection.
-   - An open download does not keep a virtual machine alive.
-4. A separate security review of the code, as for stage 2.
-5. Activation on Hawk, then live tests, also of turning it off.
+## Left to do
+
+1. A separate security review of the code.
+2. Activation on Hawk, then live tests, also of turning it off.

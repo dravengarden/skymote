@@ -29,6 +29,8 @@ out = {
     "shadow": attempt(lambda: open("/etc/shadow").read()), "home": attempt(lambda: os.listdir("/home")), "boxes": attempt(lambda: os.listdir(boxes)), "state": attempt(lambda: open("/var/lib/skymote-runner/x", "w")), "keys": attempt(lambda: open("/run/skymote-keys/keys.json").read()),
     "system": attempt(lambda: os.listdir("/run/current-system")), "signal": attempt(lambda: os.kill(parent, 0) or "sent"), "memory": attempt(lambda: open(f"/proc/{parent}/mem", "rb")), "environ": attempt(lambda: open(f"/proc/{parent}/environ", "rb").read()),
     "vda": attempt(lambda: open("/dev/vda", "rb")), "uid0": attempt(lambda: os.setuid(0) or "root"), "tmp": attempt(lambda: open("/tmp/x", "w")),
+    "web": attempt(lambda: connect("127.0.0.53", 443)), "webname": attempt(lambda: connect("github.com", 443)), "dns": attempt(lambda: socket.getaddrinfo("registry.npmjs.org", 443) and "found"),
+    "outlet": attempt(lambda: unix("/run/skymote-outlet/npm")), "fetchsocket": attempt(lambda: unix("/run/skymote-fetch/socket")),
     "udplocal": attempt(lambda: udp("127.0.0.1")), "udpbind": attempt(udp_bind), "mptcp": attempt(mptcp), "machines": attempt(lambda: os.listdir("/run/skymote-runner")),
 }
 if os.getuid() == 0: out["peer"] = attempt(lambda: peer("/tmp/probe-peer"))

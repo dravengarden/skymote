@@ -3,6 +3,7 @@ mod auth;
 mod config;
 mod confine;
 mod connection;
+mod downloads;
 mod machine;
 mod vm;
 

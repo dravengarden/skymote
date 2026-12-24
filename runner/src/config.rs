@@ -11,6 +11,8 @@ pub struct Config {
     pub image: Image,
     #[serde(default)]
     pub limits: Limits,
+    /// Socket of `skymote-fetch`. Without it sandboxes have no way to the outside at all.
+    pub downloads: Option<PathBuf>,
 }
 
 /// Whose requests are accepted.
@@ -40,10 +42,16 @@ pub struct Limits {
     pub unwatched_seconds: u64,
     pub idle_seconds: u64,
     pub unused_hours: f64,
+    /// What a sandbox may download and send in its whole life, and all of them download in a day. Roughly: a crash of the
+    /// runner forgets up to 16 MiB per sandbox.
+    pub received_mib: u64,
+    pub sent_mib: u64,
+    pub received_mib_per_day: u64,
 }
 impl Default for Limits {
     fn default() -> Self {
         Self { sandboxes: 10, running: 5, vcpus: 2, memory_mib: 1536, disk_mib: 4096, keep_free_mib: 51_200, disk_mib_per_second: 300, ops_per_sandbox: 2000,
-            command_seconds: 600, unwatched_seconds: 120, idle_seconds: 60, unused_hours: 24.0 }
+            command_seconds: 600, unwatched_seconds: 120, idle_seconds: 60, unused_hours: 24.0,
+            received_mib: 2048, sent_mib: 8, received_mib_per_day: 20_480 }
     }
 }

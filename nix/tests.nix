@@ -7,6 +7,15 @@ let
     ln -s ../../packages/sandbox $out/node_modules/@skymote/sandbox
   '';
   probe = pkgs.writeScriptBin "cloudflared" "#!${pkgs.python3}/bin/python3 -I\n${builtins.readFile ./probe.py}";
+  # Copies of npm and GitHub with their names and a certificate of our own.
+  names = pkgs.runCommand "test-certificates" { nativeBuildInputs = [ pkgs.openssl ]; } ''
+    mkdir $out; cd $out
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout ca.key -out ca.pem -days 9999 -subj /CN=test-ca
+    openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout key.pem -out request -subj /CN=test
+    printf 'subjectAltName=DNS:registry.npmjs.org,DNS:github.com\nbasicConstraints=CA:FALSE\n' > extra
+    openssl x509 -req -in request -CA ca.pem -CAkey ca.key -CAcreateserial -out cert.pem -days 9999 -extfile extra
+  '';
+  fetchProbe = pkgs.writeScript "skymote-fetch" "#!${pkgs.python3}/bin/python3 -I\n${builtins.readFile ./probe.py}";
   common = { lib, ... }: {
     imports = [ module ];
     virtualisation = { memorySize = 5120; cores = 6; diskSize = 12288; };
@@ -16,7 +25,8 @@ let
     services.skymote-runner = {
       enable = true;
       token = { issuer = "https://issuer.test"; audience = "machine-a"; subject = "worker-a"; };
-      limits = { sandboxes = 20; memory_mib = 640; disk_mib = 512; keep_free_mib = 1024; unwatched_seconds = 10; idle_seconds = 8; };
+      limits = { sandboxes = 20; memory_mib = 640; disk_mib = 512; keep_free_mib = 1024; unwatched_seconds = 10; idle_seconds = 8; received_mib = 64; };
+      downloads = { enable = lib.mkDefault true; certificates = "${names}/ca.pem"; };
       tunnel = { enable = lib.mkDefault false; tokenFile = "/run/tunnel-token"; };
     };
     # The issuer of this test is a file.
@@ -30,14 +40,21 @@ let
         echo '{"a":"00000000000000000000000000000000","t":"00000000-0000-0000-0000-000000000000","s":"AAAA"}' | ${pkgs.coreutils}/bin/base64 -w0 > /run/tunnel-token
       '';
     };
+    networking.hosts."10.9.9.9" = [ "registry.npmjs.org" "github.com" ];
+    # Listens on all addresses, like the web server of a real host.
+    systemd.services.upstream = {
+      wantedBy = [ "multi-user.target" ]; path = [ pkgs.git pkgs.iproute2 ]; serviceConfig.StateDirectory = "upstream";
+      script = "ip addr add 10.9.9.9/32 dev lo || true; exec ${pkgs.python3}/bin/python3 ${./upstream.py} ${names}";
+    };
     systemd.services.other-service = { wantedBy = [ "multi-user.target" ]; script = "${pkgs.python3}/bin/python3 -m http.server 9222 --bind 0.0.0.0 --directory /var/empty"; };
   };
 in pkgs.testers.runNixOSTest {
   name = "skymote-machine";
   nodes.machine = { ... }: { imports = [ common ]; services.skymote-runner.tunnel.enable = true; };
+  nodes.off = { ... }: { imports = [ common ]; services.skymote-runner.downloads.enable = false; };
   nodes.probed = { ... }: {
     imports = [ common ];
-    services.skymote-runner = { firecracker = pkgs.lib.mkForce "${probe}/bin/cloudflared"; tunnel.enable = true; };
+    services.skymote-runner = { downloads.fetch = pkgs.lib.mkForce "${fetchProbe}"; firecracker = pkgs.lib.mkForce "${probe}/bin/cloudflared"; tunnel.enable = true; };
     nixpkgs.pkgs = pkgs.lib.mkForce (pkgs.extend (_: _: { cloudflared = probe // { meta.mainProgram = "cloudflared"; }; }));
   };
   testScript = ''
@@ -50,12 +67,26 @@ in pkgs.testers.runNixOSTest {
     vms = "pgrep -c firecracker || true"
 
     start_all()
-    for m in (machine, probed):
+    for m in (machine, probed, off):
         m.wait_for_unit("skymote-runner.service"); m.wait_for_open_port(8390)
     print(machine.execute("systemd-analyze security skymote-runner.service skymote-keys.service --no-pager | tail -5")[1])
 
     with subtest("provider, tokens, limits and isolation"):
         node(machine)
+
+    with subtest("downloads: npm and git work, and nothing else"):
+        machine.wait_for_open_port(443); node(machine, "downloads")
+        print(machine.execute("journalctl -u 'skymote-fetch@*' -o cat | sort | uniq -c | sort -rn | head -40")[1])
+
+    with subtest("downloads: an open one does not keep a virtual machine, and ends with its command"):
+        machine.wait_until_succeeds("! pgrep skymote-fetch", timeout=15); machine.wait_until_succeeds("! pgrep firecracker", timeout=25)
+
+    with subtest("downloads: programs that restart are found again, and the count is kept"):
+        machine.succeed("systemctl restart skymote-outlet-npm.service skymote-outlet-git.service skymote-runner.service"); machine.wait_for_open_port(8390)
+        node(machine, "downloads-kept")
+
+    with subtest("downloads: turned off, there is no way at all"):
+        node(off, "downloads-off"); off.fail("ls -d /run/skymote-fetch /run/skymote-outlet"); off.fail("systemctl list-unit-files | grep -E 'skymote-(fetch|outlet)'")
 
     with subtest("the real cloudflared works with its rules"):
         said = machine.wait_until_succeeds("journalctl -u skymote-tunnel -o cat | grep -i -E 'dial|unreachable|timeout' && journalctl -u skymote-tunnel -o cat", timeout=60); print(said[-4000:])
@@ -112,6 +143,12 @@ in pkgs.testers.runNixOSTest {
     with subtest("a virtual machine program that was taken over gets nowhere"):
         node(probed, "probe")
         denied(probed.succeed("cat /var/lib/skymote-runner/boxes/*/disk | tr -d '\\0' | grep -a PROBE | head -1"), {"kvm", "bound"})
+
+    with subtest("a fetch program that was taken over reaches only the outlets"):
+        base = json.loads(probed.succeed("timeout 8 ${fetchProbe} /run/skymote-outlet/npm || true").split("PROBE ", 1)[1].splitlines()[0]); print(base)
+        for name in ("web", "webname", "outlet", "fetchsocket", "dns"): assert not base[name].startswith("DENIED"), f"{name}: {base[name]}"
+        probed.succeed("${pkgs.python3}/bin/python3 -c 'import socket; s = socket.socket(socket.AF_UNIX); s.connect(\"/run/skymote-fetch/socket\"); s.close()'")
+        denied(probed.wait_until_succeeds("journalctl -u 'skymote-fetch@*' -o cat | grep PROBE"), {"outlet"})
 
     with subtest("a tunnel that was taken over reaches only the runner"):
         denied(probed.wait_until_succeeds("journalctl -u skymote-tunnel -o cat | grep PROBE"), {"runner"})

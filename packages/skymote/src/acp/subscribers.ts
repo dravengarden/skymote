@@ -8,6 +8,8 @@ export interface Line {
   deliver(client: string, updates: SessionUpdate[]): Promise<boolean>;
   /** It has missed something and will not get it, so it has to connect again. */
   drop(client: string): Promise<unknown>;
+  /** A client that missed a delivery cannot serve reads, even while updates are retried. */
+  unavailable?(client: string): void;
 }
 type Store = { get<T>(key: string): T | undefined; put(key: string, value: unknown): void; delete(key: string): unknown };
 type Subscriber = { readonly feed: Feed; readonly ready: PromiseWithResolvers<void>; pumping?: Promise<void>; again: boolean };
@@ -45,6 +47,7 @@ export class Subscribers {
   }
 
   remove(client: string) {
+    this.#line.unavailable?.(client);
     this.#live.delete(client);
     const rest = this.names.filter((n) => n !== client);
     if (rest.length) this.#store.put(KEY, rest); else this.#store.delete(KEY);
@@ -86,6 +89,7 @@ export class Subscribers {
   async #deliver(client: string, s: Subscriber, updates: SessionUpdate[]): Promise<boolean> {
     for (let attempt = 0; ; attempt++) {
       try { return await withDeadline(this.#limits.deliverMs, undefined, "delivery", () => this.#line.deliver(client, updates)); } catch (error) {
+        if (this.#live.get(client) === s) this.#line.unavailable?.(client);
         const pause = this.#limits.retryMs[attempt];
         if (pause === undefined) throw error;
         await new Promise((r) => setTimeout(r, pause));

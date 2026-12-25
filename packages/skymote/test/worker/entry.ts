@@ -59,6 +59,15 @@ export class Session extends RealSession {
   #fail = "";
   failAt(point: string) { this.#fail = point; }
   override async insert(...args: Parameters<RealSession["insert"]>) { if (this.#fail === "insert") throw new Error("insert fails"); if (this.#fail === "late") { await new Promise((r) => setTimeout(r, 2500)); return { refused: "refused late" }; } return super.insert(...args); }
+  offeredClient() { return this.ctx.storage.kv.get<{ client: string }>("offered")?.client ?? ""; }
+  override async cancel() {
+    if (this.ctx.id.name!.includes("~slowCancel/")) await new Promise(r => setTimeout(r, 800));
+    return super.cancel();
+  }
+  override async erase() {
+    if (this.#fail === "erase") { this.#fail = ""; throw new Error("erase failed once"); }
+    return super.erase();
+  }
   subscribers() { return this.ctx.storage.kv.get("subscribers") ?? []; }
   holdTimer() { setTimeout(() => {}, 60_000); }
   restart() { setTimeout(() => this.ctx.abort("restart"), 0); }
@@ -101,9 +110,27 @@ export class Connection extends RealConnection {
   disable() { this.#disabled = true; }
   protected override hostTools() { return this.#disabled ? undefined : super.hostTools(); }
   protected override recheckMs = 1500;
+  // Defer the close callback so a revoked connection cannot rely on it for cleanup.
+  #revoked = false;
+  revoke() {
+    this.#revoked = true;
+    const socket = this.ctx.getWebSockets()[0]!, memory = socket.deserializeAttachment();
+    memory.holder.grant.key = "removed";
+    socket.serializeAttachment(memory);
+  }
+  override async webSocketClose(socket: WebSocket) { if (!this.#revoked) await super.webSocketClose(socket); }
+  #stopEarly = false;
+  stopEarly() { this.#stopEarly = true; }
+  override hostCall(...args: Parameters<RealConnection["hostCall"]>) {
+    const reply = super.hostCall(...args);
+    if (this.#stopEarly) this.stopTool(args[0]);
+    return reply;
+  }
+  #miss = false;
+  miss() { this.#miss = true; }
   static #broken = false;
   break(broken: boolean) { Connection.#broken = broken; }
-  override async deliver(...args: Parameters<RealConnection["deliver"]>) { if (Connection.#broken) throw new Error("delivery fails"); return super.deliver(...args); }
+  override async deliver(...args: Parameters<RealConnection["deliver"]>) { if (this.#miss) return false; if (Connection.#broken) throw new Error("delivery fails"); return super.deliver(...args); }
   override fetch(request: Request) { connection = this.ctx.id.name!; return super.fetch(request); }
   /** What a delivery to a client that left finds. */
   async stored() { return (await this.ctx.storage.list()).size; }
@@ -130,7 +157,7 @@ export default {
     if (target === "enroll") return worker.fetch(new Request(new URL("/enroll", url), { method: "POST", headers: request.headers }), { ...env, ...await request.json() as object });
     const args = await request.json() as unknown[];
     if (target === "skill") { for (const [path, text] of Object.entries(args[0] as Record<string, string>)) await env.SKILLS.put(`releases/${env.RELEASE}/skills/${name}/${path}`, text); return Response.json(null); }
-    if (target === "hosted") return Response.json(await (env.SESSION.getByName(`matrix~draven~${name}/${method}`) as unknown as Record<string, () => Promise<unknown>>)[act]!() ?? null);
+    if (target === "hosted") return Response.json(await (env.SESSION.getByName(`matrix~draven~${name}/${method}`) as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>)[act]!(...args) ?? null);
     if (target === "connection" && method === "name") return Response.json(connection);
     const stub = (target === "connection" ? env.CONNECTION.getByName(decodeURIComponent(name!)) : target === "access" ? env.ACCESS.getByName("access") : target === "treasury" ? env.TREASURY.getByName("treasury") : target === "directory" ? env.DIRECTORY.getByName(env.OWNER) : env.SESSION.getByName(`${env.OWNER}/${name}`)) as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
     try { return Response.json((await stub[method!]!(...args)) ?? null); } catch (error) { return Response.json({ crash: String(error) }); }

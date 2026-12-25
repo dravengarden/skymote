@@ -12,7 +12,7 @@ const good = { content: [], structuredContent: { count: 42 } };
 function respond(c: Client, m: Message, result: unknown) { c.send({ jsonrpc: "2.0", id: m.id, result: { result } }); }
 async function provider(sid: string, over: object = {}) {
   const c = await Client.open(true, await token(sid, over)), calls: Message[] = [];
-  const state = { c, calls, name: "find", read: true, list: true };
+  const state = { c, calls, lists: [] as Message[], name: "find", read: true, list: true };
   c.request = m => {
     if (m.method !== "mcp/message") return false;
     const p = m.params;
@@ -20,6 +20,7 @@ async function provider(sid: string, over: object = {}) {
     assert.equal(p.params._meta["io.modelcontextprotocol/protocolVersion"], "2026-07-28");
     assert.deepEqual(p.params._meta["io.modelcontextprotocol/clientCapabilities"], {});
     if (p.method === "tools/list") {
+      state.lists.push(m);
       assert.equal(p.sessionId, undefined);
       const books = p.serverId === "books-id";
       if (state.list) respond(c, m, { tools: [{ name: books ? state.name : "now", inputSchema: { type: "object", properties: { q: { type: "string" } } }, ...(books && { outputSchema: typed }), annotations: { readOnlyHint: state.read } }] });
@@ -232,4 +233,139 @@ test("cancelling a script cancels the read on the wire", async () => {
   c.send({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: id } });
   await cancelled(c, m);
   assert.equal((await c.idle(id)).stopReason, "cancelled");
+});
+
+test("ordering: close revokes tools before cancel but delivers the final state", async () => {
+  const sid = "slowCancel", { c, calls } = await provider(sid), id = await create(c);
+  c.prompt(id, 'RUN\ntry { await tools.books__find({}) } catch {} try { await tools.books__find({}) } catch {} await tools.sandbox_create({id:"a"}); await tools.sandbox_exec({id:"a", command:"sleep 10"})');
+  await next(calls);
+  assert.ok((await c.ask("session/close", { sessionId: id })).result);
+  assert.equal(c.updates(id).at(-1)?.stopReason, "cancelled");
+  assert.equal(calls.length, 1);
+  assert.equal((await stored(sid, id, "records")).length, 1);
+});
+
+test("ordering: an invalid message ends an open call without waiting for socket close", async () => {
+  const { c, calls } = await provider("invalid"), id = await create(c);
+  c.prompt(id, "RUN\n" + find);
+  const m = await next(calls);
+  c.send("{");
+  assert.equal((await c.reply(null)).error.code, -32700);
+  try {
+    await until("failed read", async () => c.view(id).at(-1)?.text?.includes("unreachable"), 1200);
+  } finally { respond(c, m, good); }
+});
+
+test("ordering: a failed delivery removes the offer and ends the call", async () => {
+  const sid = "silent", { c, calls } = await provider(sid), id = await create(c);
+  c.prompt(id, "RUN\n" + find);
+  const m = await next(calls);
+  await raw("connection/" + c.name + "/miss");
+  try {
+    await until("subscriber removed", async () => !(await stored(sid, id, "subscribers")).length, 4000);
+    assert.equal(await stored(sid, id, "offeredClient"), "");
+    await cancelled(c, m);
+  } finally { respond(c, m, good); }
+});
+
+test("ordering: delete ends a read on another connection even if erase fails once", async () => {
+  const sid = "retryErase", { c, calls } = await provider(sid), id = await create(c), other = await provider(sid);
+  c.prompt(id, "RUN\n" + find);
+  const m = await next(calls);
+  await raw("hosted/" + sid + "/" + id + "/failAt", "erase");
+  assert.ok((await other.c.ask("session/delete", { sessionId: id })).result);
+  try {
+    assert.equal(await stored(sid, id, "offeredClient"), "");
+    await cancelled(c, m);
+  } finally { await c.ask("session/delete", { sessionId: id }); }
+});
+
+test("ordering: the prompt immediately after cancel uses the new offer", async () => {
+  const sid = "fresh", p = await provider(sid), { c, calls } = p, id = await create(c);
+  c.prompt(id, 'RUN\nawait tools.sandbox_create({id:"a"}); await tools.sandbox_exec({id:"a", command:"sleep 10"})');
+  await until("running command", async () => (await stored(sid, id, "calls")).length === 2);
+  p.name = "search";
+  await resume(c, id);
+  c.send({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: id } });
+  const later = c.prompt(id, "RUN\nreturn await tools.books__search({})");
+  assert.ok((await c.reply(later)).result);
+  await until("second script", async () => calls.length || c.updates(id).some(u => u.stopReason === "end_turn"), 5000);
+  assert.equal(calls[0]?.params.params.name, "search");
+  respond(c, calls[0]!, good);
+  await until("new result", async () => c.view(id).at(-1)?.text?.includes("42"));
+});
+
+test("ordering: close interrupts discovery and late lists cannot reopen the session", async () => {
+  const p = await provider("closing"), { c, lists } = p, id = await c.new();
+  p.list = false;
+  const opening = c.begin("session/resume", { ...place, sessionId: id });
+  await next(lists, 1);
+  const closing = c.begin("session/close", { sessionId: id });
+  assert.ok((await c.reply(closing, 2000)).result);
+  for (const m of lists) respond(c, m, { tools: [] });
+  assert.ok((await c.reply(opening, 2000)).error);
+  assert.equal((await c.reply(c.prompt(id, "closed"))).error.code, -32002);
+});
+
+test("ordering: a later empty resume wins over a slow discovery", async () => {
+  const p = await provider("ordered"), { c, lists } = p, id = await c.new();
+  p.list = false;
+  const opening = c.begin("session/resume", { ...place, sessionId: id });
+  await next(lists, 1);
+  const later = c.begin("session/resume", { cwd: "/", sessionId: id });
+  await sleep(300);
+  for (const m of lists) respond(c, m, { tools: [] });
+  assert.ok((await c.reply(opening)).result);
+  assert.ok((await c.reply(later)).result);
+  assert.ok(c.log.findIndex(m => m.id === opening) < c.log.findIndex(m => m.id === later));
+});
+
+test("ordering: a full connection refuses resume before discovery", async () => {
+  const sid = "full", { c, lists } = await provider(sid), other = await provider(sid), id = await other.c.new();
+  await Promise.all(Array.from({ length: 32 }, () => c.new()));
+  assert.equal((await resume(c, id)).error.code, -32603);
+  assert.equal(lists.length, 0);
+});
+
+test("ordering: access loss ends calls before the socket close callback", async () => {
+  const sid = "revoked", { c, calls } = await provider(sid), id = await create(c);
+  c.prompt(id, "RUN\n" + find);
+  await next(calls);
+  await raw("connection/" + c.name + "/revoke");
+  c.begin("session/list");
+  await until("revocation", async () => c.closed === 4401, 2000);
+  await until("read stopped", async () => (await stored(sid, id, "records"))[0].outcome === "unreachable", 1500);
+});
+
+test("ordering: a stop during the access check prevents sending", async () => {
+  const { c, calls } = await provider("early"), id = await create(c);
+  await raw("connection/" + c.name + "/stopEarly");
+  assert.match(await run(c, id, find), /unreachable/);
+  assert.equal(calls.length, 0);
+});
+
+test("ordering: a message detects withdrawn tool access even without a tool answer", async () => {
+  const sid = "withdrawn", { c, calls } = await provider(sid), id = await create(c);
+  c.prompt(id, "RUN\n" + find);
+  const m = await next(calls);
+  await raw("connection/" + c.name + "/disable");
+  await c.ask("session/list");
+  try {
+    await until("withdrawn", async () => (await stored(sid, id, "records"))[0].outcome === "unreachable", 1500);
+  } finally { respond(c, m, good); }
+});
+
+test("ordering: closing a watcher stops this run but preserves the other provider", async () => {
+  const sid = "slowCancel", owner = await provider(sid), watcher = await provider(sid), id = await watcher.c.new();
+  await resume(owner.c, id);
+  watcher.c.prompt(id, "RUN\ntry { await tools.books__find({}) } catch {} " + find);
+  const m = await next(owner.calls);
+  const closing = watcher.c.begin("session/close", { sessionId: id });
+  await sleep(350);
+  respond(owner.c, m, good);
+  assert.ok((await watcher.c.reply(closing)).result);
+  assert.equal(owner.calls.length, 1);
+  const result = run(owner.c, id, find);
+  respond(owner.c, await next(owner.calls, 1), good);
+  assert.match(await result, /42/);
 });

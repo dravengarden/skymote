@@ -24,7 +24,11 @@ export class Calls {
     this.#send = send;
     store.sql.exec(SQL.create);
   }
-  stop() { const old = this.#stop; this.#stop = new AbortController(); old.abort(); }
+  stop(acceptMore = true) {
+    const old = this.#stop;
+    if (acceptMore) this.#stop = new AbortController();
+    old.abort();
+  }
 
   async #place(signal: AbortSignal) {
     signal.throwIfAborted();
@@ -43,6 +47,7 @@ export class Calls {
     const data = new TextEncoder().encode(JSON.stringify(args));
     if (data.length > 64 * 1024) return { code: "too_large" };
     const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", data)), b => b.toString(16).padStart(2, "0")).join("");
+    if (signal.aborted) return { code: "unreachable" };
     const old = sql.exec(SQL.old, script, call).toArray()[0];
     if (old && old.digest !== digest) return { code: "bad_arguments" };
     if (!old) {
@@ -53,11 +58,17 @@ export class Calls {
     try {
       const reply = await withDeadline(30_000, signal, "host", async (s) => {
         await this.#place(s);
-        try { s.throwIfAborted(); return await this.#send(server, tool, args, s); }
-        finally {
+        // A cancelled RPC may settle much later. Give its place back on the first of the two events.
+        let held = true;
+        const release = () => {
+          if (!held) return;
+          held = false;
           const next = this.#waiting.values().next().value;
           if (next) { this.#waiting.delete(next); next(); } else this.#running--;
-        }
+        };
+        s.addEventListener("abort", release, { once: true });
+        try { s.throwIfAborted(); return await this.#send(server, tool, args, s); }
+        finally { s.removeEventListener("abort", release); release(); }
       });
       if ("code" in reply) result = reply;
       else { size = bytes(reply.value); result = read(reply.value); }

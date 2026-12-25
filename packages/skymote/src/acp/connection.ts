@@ -60,7 +60,7 @@ export class Connection extends DurableObject<Env> {
   /** Sessions that are being opened, so that many requests at once cannot pass the limit. */
   #opening = 0;
   /** Opening and closing of one session, one after the other. */
-  #turns = new Map<string, Promise<unknown>>();
+  #turns = new Map<string, { end: Promise<void>; close: AbortController }>();
   /** How often the client has stopped a session. */
   #stops = new Map<string, number>();
 
@@ -80,32 +80,37 @@ export class Connection extends DurableObject<Env> {
   }
 
   override async webSocketMessage(socket: WebSocket, data: string | ArrayBuffer): Promise<void> {
-    if (typeof data !== "string") return socket.close(1003, "Only text");
-    if (data.length > MAX_MESSAGE) return socket.close(1009, "Too long");
+    if (typeof data !== "string") return this.#disconnect(socket, 1003, "Only text");
+    if (data.length > MAX_MESSAGE) return this.#disconnect(socket, 1009, "Too long");
     let message: unknown;
-    try { message = JSON.parse(data); } catch { if (await this.#allowed(socket)) this.#send(socket, { id: null, error: { code: -32700, message: "This is not JSON" } }); return; }
+    try { message = JSON.parse(data); } catch { this.#endTools(); if (await this.#allowed(socket)) this.#send(socket, { id: null, error: { code: -32700, message: "This is not JSON" } }); return; }
     const { id, method, params } = (message !== null && typeof message === "object" ? message : {}) as Params;
     const known = typeof id === "string" || typeof id === "number" || id === null;
     if (known && method === undefined) {
       const key = String(id);
-      if (this.#pending.has(key) && !await this.#allowed(socket)) { this.#endTools(); return; }
+      if (this.#pending.has(key) && !await this.#allowed(socket)) return;
       return this.#answers.get(key)?.(message as Params);
     }
     if (!(await this.#allowed(socket))) return;
     if (typeof method !== "string" || (id !== undefined && !known)) {
-      return this.#send(socket, { id: null, error: { code: -32600, message: "This is not a request" } });
+      this.#endTools();
+      this.#send(socket, { id: null, error: { code: -32600, message: "This is not a request" } }); return;
     }
     const given = params !== null && typeof params === "object" ? params as Params : {};
     try {
       if (id === undefined) return await this.#notified(socket, method, given);
       await this.#reply(socket, { id, result: await this.#answer(socket, method, given) });
     } catch (error) {
-      if (error instanceof Lost) return socket.close(1011, "The outcome of a prompt is not known");
+      if (error instanceof Lost) return this.#disconnect(socket, 1011, "The outcome of a prompt is not known");
       if (!(error instanceof Refusal)) console.error(method, error);
       if (id === undefined) return;
       const { code, message, data } = error instanceof Refusal ? error : new Refusal(-32603, "Skymote failed");
       await this.#reply(socket, { id, error: { code, message, ...(data === undefined ? {} : { data }) } });
     }
+  }
+  #disconnect(socket: WebSocket, code: number, reason: string) {
+    this.#endTools();
+    socket.close(code, reason);
   }
   override async webSocketClose(socket: WebSocket) { await this.#left(socket); }
   override async webSocketError(socket: WebSocket) { await this.#left(socket); }
@@ -121,13 +126,20 @@ export class Connection extends DurableObject<Env> {
   /** Whether the client still has access. If not, or if that cannot be found out, the socket is closed. */
   #allowed(socket: WebSocket): Promise<boolean> {
     const result = this.#checks.then(async () => {
-      if (socket.readyState !== WebSocket.OPEN) return false;
+      if (socket.readyState !== WebSocket.OPEN) { this.#endTools(); return false; }
       const { holder } = this.#memory(socket);
-      if (!holder) { socket.close(1012, "Skymote was updated"); return false; } // the socket is from before this was kept
+      if (!holder) { this.#disconnect(socket, 1012, "Skymote was updated"); return false; } // the socket is from before this was kept
       try {
-        if (await still(this.env, this.#user, holder)) { this.#trusted = Date.now(); return true; }
-        socket.close(NO_ACCESS, "The access has ended");
-      } catch (error) { console.error("access", error); socket.close(1013, "It is not known who has access"); }
+        if (await still(this.env, this.#user, holder)) {
+          this.#trusted = Date.now();
+          if (this.#pending.size) {
+            const allowed = this.#allowedTools(socket);
+            for (const p of this.#pending.values()) if (!Object.hasOwn(allowed, p.name)) p.end(false);
+          }
+          return true;
+        }
+        this.#disconnect(socket, NO_ACCESS, "The access has ended");
+      } catch (error) { console.error("access", error); this.#disconnect(socket, 1013, "It is not known who has access"); }
       return false;
     });
     this.#checks = result;
@@ -146,8 +158,8 @@ export class Connection extends DurableObject<Env> {
   /** `false` if nobody listens. */
   async deliver(sessionId: string, updates: SessionUpdate[]): Promise<boolean> {
     const socket = this.ctx.getWebSockets()[0];
-    if (!socket || !(await this.#trusts(socket)) || socket.readyState !== WebSocket.OPEN || !this.#memory(socket).open.includes(sessionId)) return false;
-    for (const update of updates) this.#send(socket, { method: "session/update", params: { sessionId, update } });
+    if (!socket || !(await this.#trusts(socket)) || socket.readyState !== WebSocket.OPEN || !this.#memory(socket).open.includes(sessionId)) { this.#endTools(sessionId); return false; }
+    for (const update of updates) if (!this.#send(socket, { method: "session/update", params: { sessionId, update } })) return false;
     try { await this.#read(socket); return true; } catch { this.drop(); return false; }
   }
   /** It has missed something. After it has connected again it can ask for everything. */
@@ -166,7 +178,7 @@ export class Connection extends DurableObject<Env> {
     })).finally(() => { this.#answers.delete(id); this.#reading = undefined; }));
   }
   /** The session was deleted. */
-  ended(sessionId: string) { this.#endTools(sessionId); const socket = this.ctx.getWebSockets()[0]; if (socket) this.#forget(socket, sessionId); }
+  ended(sessionId: string) { const socket = this.ctx.getWebSockets()[0]; if (socket) this.#forget(socket, sessionId); else this.#endTools(sessionId); }
 
   protected hostTools() { return this.env.HOST_TOOLS; }
   #allowedTools(socket: WebSocket): HostTools {
@@ -175,11 +187,14 @@ export class Connection extends DurableObject<Env> {
     return Object.fromEntries(Object.entries(this.hostTools() ?? {}).filter(([, s]) => s.from.includes(holder.grant.host)));
   }
 
-  async #servers(socket: WebSocket, params: Params): Promise<Server[]> {
+  async #servers(socket: WebSocket, params: Params, close?: AbortSignal): Promise<Server[]> {
     if (!Array.isArray(params.mcpServers) || !params.mcpServers.length) return [];
     const allowed = this.#allowedTools(socket);
     const ids: string[] = [];
+    const stop = () => { for (const id of ids) this.stopTool(id); };
+    close?.addEventListener("abort", stop, { once: true });
     try {
+      close?.throwIfAborted();
       const list = declarations(params.mcpServers, allowed);
       const servers = await Promise.all(list.map(async ({ name, serverId }) => {
         const id = crypto.randomUUID();
@@ -190,11 +205,13 @@ export class Connection extends DurableObject<Env> {
       }));
       check(servers);
       return servers;
-    } catch { throw invalid("Expected a complete list of allowed read-only tools"); }
-    finally { for (const id of ids) this.stopTool(id); }
+    } catch {
+      if (close?.aborted) throw new Refusal(-32800, "The session was closed");
+      throw invalid("Expected a complete list of allowed read-only tools");
+    } finally { close?.removeEventListener("abort", stop); stop(); }
   }
 
-  #pending = new Map<string, { session?: string; end: (cancel: boolean) => void }>();
+  #pending = new Map<string, { name: string; session?: string; end: (cancel: boolean) => void }>();
   stopTool(id: string) { this.#pending.get(id)?.end(true); }
   #endTools(session?: string) {
     for (const p of this.#pending.values()) if (session === undefined || p.session === session) p.end(false);
@@ -215,7 +232,8 @@ export class Connection extends DurableObject<Env> {
       if (cancel && sent && socket.readyState === WebSocket.OPEN && allowed()) this.#send(socket, { method: "$/cancel_request", params: { requestId: id } });
       done.resolve({ code: "unreachable" });
     };
-    this.#pending.set(id, { session: call?.sessionId, end });
+    // The same stub sends hostCall and stopTool in order. Register before the first await.
+    this.#pending.set(id, { name, session: call?.sessionId, end });
     try {
       if (!await this.#allowed(socket) || !allowed() || !this.#pending.has(id)) return { code: "unreachable" };
       this.#answers.set(id, (message) => {
@@ -223,7 +241,7 @@ export class Connection extends DurableObject<Env> {
         done.resolve(allowed() ? answer(message) : { code: "unreachable" });
         end(false);
       });
-      this.#send(socket, request(id, serverId, call));
+      if (!this.#send(socket, request(id, serverId, call))) return { code: "unreachable" };
       sent = true;
       const until = Date.now() + ms;
       // A renewal can move the token's end while we wait.
@@ -267,7 +285,15 @@ export class Connection extends DurableObject<Env> {
       case "session/resume": return this.#resume(socket, sessionId(), params);
       case "session/prompt": return this.#prompt(socket, sessionId(), params);
       case "session/close": return this.#close(socket, sessionId());
-      case "session/delete": { await this.#directory.delete(sessionId()); this.#forget(socket, sessionId()); return {}; }
+      case "session/delete": {
+        const id = sessionId();
+        this.#turns.get(id)?.close.abort();
+        // The directory may acknowledge deletion while erase is waiting for a retry.
+        if (this.hostTools() && Object.keys(this.#allowedTools(socket)).length) await this.#session(id).withdrawTools();
+        await this.#directory.delete(id);
+        this.#forget(socket, id);
+        return {};
+      }
       case "session/set_title": return this.#title(sessionId(), params["title"]);
       case PIN: {
         if (typeof params["pinned"] !== "boolean") throw invalid("`pinned` is missing");
@@ -304,7 +330,7 @@ export class Connection extends DurableObject<Env> {
     return this.#room(socket, async (taken) => {
       const servers = await this.#servers(socket, params);
       const { id } = await this.#directory.create();
-      try { await this.#watch(socket, id, servers, undefined, taken); } catch (error) { await this.#directory.delete(id); throw error; }
+      try { await this.#inTurn(id, () => this.#watch(socket, id, servers, undefined, taken)); } catch (error) { await this.#directory.delete(id); throw error; }
       return { sessionId: id };
     });
   }
@@ -315,22 +341,25 @@ export class Connection extends DurableObject<Env> {
     const entry = from?.["type"] === AFTER ? from["entry"] : 0;
     if (from != null && from["type"] !== "start" && from["type"] !== AFTER) throw invalid(`Skymote can replay from \`start\` or \`${AFTER}\``);
     if (typeof entry !== "number" || !Number.isSafeInteger(entry) || entry < 0) throw invalid("`entry` is not the number of an entry");
-    const info = await this.#existing(id);
-    const servers = await this.#servers(socket, params);
-    const watch = (taken?: () => void) => this.#watch(socket, id, servers, from == null ? undefined : entry, taken);
-    await (this.#memory(socket).open.includes(id) ? watch() : this.#room(socket, watch));
+    const info = await this.#inTurn(id, async (close) => {
+      const info = await this.#existing(id);
+      const watch = async (taken?: () => void) => {
+        const servers = await this.#servers(socket, params, close);
+        await this.#watch(socket, id, servers, from == null ? undefined : entry, taken);
+      };
+      await (this.#memory(socket).open.includes(id) ? watch() : this.#room(socket, watch));
+      return info;
+    });
     await this.deliver(id, [{ sessionUpdate: "session_info_update", title: info.title || null, updatedAt: time(info) }]);
     return {};
   }
 
-  /** From now on the session's updates go to this connection. */
-  #watch(socket: WebSocket, id: string, servers: Server[], after: number | undefined, taken = () => {}) {
-    return this.#inTurn(id, async () => {
-      const { open } = this.#memory(socket);
-      if (!open.includes(id)) this.#remember(socket, { open: [...open, id] });
-      taken();
-      try { if (!(await this.#session(id).subscribe(this.ctx.id.name!, after, servers))) throw unknownSession(id); } catch (error) { this.#forget(socket, id); throw error; }
-    });
+  /** From now on the session's updates go to this connection. Called inside the session's turn. */
+  async #watch(socket: WebSocket, id: string, servers: Server[], after: number | undefined, taken = () => {}) {
+    const { open } = this.#memory(socket);
+    if (!open.includes(id)) this.#remember(socket, { open: [...open, id] });
+    taken();
+    try { if (!(await this.#session(id).subscribe(this.ctx.id.name!, after, servers))) throw unknownSession(id); } catch (error) { this.#forget(socket, id); throw error; }
   }
 
   async #prompt(socket: WebSocket, id: string, params: Params) {
@@ -358,6 +387,7 @@ export class Connection extends DurableObject<Env> {
 
   async #close(socket: WebSocket, id: string) {
     this.#stopped(id);
+    this.#turns.get(id)?.close.abort();
     await this.#inTurn(id, async () => {
       if (this.#memory(socket).open.includes(id)) { await this.#session(id).close(this.ctx.id.name!); this.#forget(socket, id); }
     });
@@ -384,16 +414,20 @@ export class Connection extends DurableObject<Env> {
     this.#opening++;
     try { return await open(taken); } finally { taken(); }
   }
-  #inTurn<T>(id: string, work: () => Promise<T>): Promise<T> {
-    const result = (this.#turns.get(id) ?? Promise.resolve()).then(work), end = result.catch(() => {}).then(() => { if (this.#turns.get(id) === end) this.#turns.delete(id); });
-    this.#turns.set(id, end);
+  /** A close interrupts discovery in all earlier turns, including those still waiting to start. */
+  #inTurn<T>(id: string, work: (close: AbortSignal) => Promise<T>): Promise<T> {
+    const before = this.#turns.get(id);
+    const close = before && !before.close.signal.aborted ? before.close : new AbortController();
+    const result = (before?.end ?? Promise.resolve()).then(() => work(close.signal));
+    const end = result.then(() => {}, () => {}).then(() => { if (this.#turns.get(id)?.end === end) this.#turns.delete(id); });
+    this.#turns.set(id, { end, close });
     return result;
   }
   #stopped(id: string) { this.#stops.set(id, (this.#stops.get(id) ?? 0) + 1); }
   #memory(socket: WebSocket): Memory { return socket.deserializeAttachment() as Memory; }
   #remember(socket: WebSocket, change: Partial<Memory>) { socket.serializeAttachment({ ...this.#memory(socket), ...change }); }
-  #forget(socket: WebSocket, id: string) { this.#remember(socket, { open: this.#memory(socket).open.filter((o) => o !== id) }); }
-  #send(socket: WebSocket, message: object) { const text = JSON.stringify({ jsonrpc: "2.0", ...message }); this.#unread += text.length; try { socket.send(text); } catch { /* it is closing */ } }
+  #forget(socket: WebSocket, id: string) { this.#endTools(id); this.#remember(socket, { open: this.#memory(socket).open.filter((o) => o !== id) }); }
+  #send(socket: WebSocket, message: object) { const text = JSON.stringify({ jsonrpc: "2.0", ...message }); this.#unread += text.length; try { socket.send(text); return true; } catch { this.#endTools(); return false; } }
   get #user() { return this.ctx.id.name!.slice(0, this.ctx.id.name!.lastIndexOf("/")); }
   get #directory() { return this.env.DIRECTORY.getByName(this.#user); }
   #session(id: string) { return this.env.SESSION.getByName(`${this.#user}/${id}`); }

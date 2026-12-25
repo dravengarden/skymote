@@ -50,3 +50,34 @@ test("indexed admission counts a replay once and refuses call 101 and oversized 
   assert.deepEqual(await run(1, { changed: true }), { code: "bad_arguments" });
   assert.deepEqual(await run(101), { code: "limit" });
 });
+
+test("stopped RPCs give back both places before they settle and never give them back twice", async () => {
+  const pending: PromiseWithResolvers<{ code: "unreachable" }>[] = [];
+  const calls = new Calls(memoryStore(), () => {
+    const request = Promise.withResolvers<{ code: "unreachable" }>();
+    pending.push(request);
+    return request.promise;
+  });
+  const run = (call: number) => calls.run(server, tool, {}, { script: "s", call: String(call) }, undefined, v => value(tool, v));
+  const wait = () => new Promise(resolve => setTimeout(resolve, 50));
+  const first = [run(1), run(2)];
+  await wait();
+  assert.equal(pending.length, 2);
+  calls.stop();
+  await Promise.all(first);
+  const more = [run(3), run(4), run(5)];
+  try {
+    await wait();
+    assert.equal(pending.length, 4);
+    for (const p of pending.slice(0, 2)) p.resolve({ code: "unreachable" });
+    await wait();
+    assert.equal(pending.length, 4);
+    pending[2]!.resolve({ code: "unreachable" });
+    await wait();
+    assert.equal(pending.length, 5);
+  } finally {
+    calls.stop();
+    for (const p of pending) p.resolve({ code: "unreachable" });
+    await Promise.all(more);
+  }
+});

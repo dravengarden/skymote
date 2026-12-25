@@ -113,6 +113,7 @@ export class Session extends DurableObject<Env> {
     } satisfies Source;
   })();
   readonly #subscribers = new Subscribers(this.#source, {
+    unavailable: (client) => this.withdrawTools(client),
     deliver: (client, updates) => this.env.CONNECTION.getByName(client).deliver(this.#id(), updates), drop: (client) => this.env.CONNECTION.getByName(client).drop() }, this.ctx.storage.kv);
 
   // What a deployment or a test can replace.
@@ -171,9 +172,13 @@ export class Session extends DurableObject<Env> {
     }
     const newest = await this.#newestEntry(); // read first: a quick run is over before anyone could watch it
     // Before Pi has the prompt, because Pi continues by itself after a crash, and then somebody has to accompany it.
+    // Accounting can still be finishing after Pi has cancelled the previous run.
+    if (kv.get("offered") && !await this.harness.session().busy()) {
+      const { servers } = kv.get<Offer>("offered")!;
+      this.#install(servers);
+      kv.put("active", servers);
+    }
     if (kv.get("activeSince") === undefined) {
-      const offer = kv.get<Offer>("offered");
-      if (offer) { this.#install(offer.servers); kv.put("active", offer.servers); }
       kv.put("activeSince", Date.now());
       if (kv.get("activeFrom") === undefined) kv.put("activeFrom", newest);
     }
@@ -227,13 +232,16 @@ export class Session extends DurableObject<Env> {
     }
     return 0;
   }
-  unsubscribe(client: string) {
+  unsubscribe(client: string) { this.#subscribers.remove(client); }
+
+  /** Withdraw the provider without interrupting the delivery of final updates. Delete applies to every client. */
+  withdrawTools(client?: string, closing = false) {
     const offer = this.ctx.storage.kv.get<Offer>("offered");
-    if (offer?.client === client) {
-      this.#calls?.stop();
-      this.ctx.storage.kv.put("offered", { ...offer, client: "" });
-    }
-    this.#subscribers.remove(client);
+    if (!offer?.client) return;
+    const provider = client === undefined || client === offer.client;
+    if (provider) this.ctx.storage.kv.put("offered", { ...offer, client: "" });
+    // Closing a watcher stops this run too, but the provider remains available for the next one.
+    if (provider || closing) this.#calls?.stop(false);
   }
 
   /**
@@ -278,7 +286,7 @@ export class Session extends DurableObject<Env> {
 
   /** Stop the work, and tell this client nothing after its end. */
   async close(client: string): Promise<void> {
-    this.#calls?.stop();
+    this.withdrawTools(client, true);
     const { version } = this.#state;
     await this.cancel();
     // Others may have given it new work already, which is not waited for.
@@ -289,7 +297,11 @@ export class Session extends DurableObject<Env> {
 
   /** Something that is not part of the conversation. */
   async tell(updates: SessionUpdate[]): Promise<void> {
-    await Promise.all(this.#subscribers.names.map((name) => this.env.CONNECTION.getByName(name).deliver(this.#id(), updates).catch((error) => { console.error("tell", error); })));
+    await Promise.all(this.#subscribers.names.map(async (name) => {
+      try { if (await this.env.CONNECTION.getByName(name).deliver(this.#id(), updates)) return; }
+      catch (error) { console.error("tell", error); }
+      this.withdrawTools(name);
+    }));
   }
 
   /** Newest entries before `before`, in reading order. `end` says why the last run ended. */
@@ -311,7 +323,7 @@ export class Session extends DurableObject<Env> {
   async erase(): Promise<void> {
     if (this.#erased) return;
     this.#erasing = true;
-    this.#calls?.stop();
+    this.withdrawTools();
     const step = (what: string, work: () => Promise<unknown>) => withDeadline(this.limits.abortMs, undefined, what, work).catch((error) => console.error(`erase: ${what}`, error));
     await step("abort", () => this.abort());
     await step("follow", async () => this.#following);
@@ -440,7 +452,7 @@ export class Session extends DurableObject<Env> {
       if (!offer || !current || !equal(offered, tool)) return { code: "incompatible" };
       if (this.#erasing || !offer.client) return { code: "unreachable" };
       const id = crypto.randomUUID(), connection = this.env.CONNECTION.getByName(offer.client);
-      const cancel = () => { this.ctx.waitUntil(this.env.CONNECTION.getByName(offer.client).stopTool(id).catch(() => {})); };
+      const cancel = () => { this.ctx.waitUntil(connection.stopTool(id).catch(() => {})); };
       signal.addEventListener("abort", cancel, { once: true });
       try {
         const reply = await connection.hostCall(id, this.#id(), server.name, current.serverId, tool.name, args);
@@ -448,6 +460,7 @@ export class Session extends DurableObject<Env> {
       } catch { return { code: "unreachable" }; }
       finally { signal.removeEventListener("abort", cancel); }
     });
+    this.#calls.stop(Boolean(this.ctx.storage.kv.get<Offer>("offered")?.client));
     this.#installed!.install(extension(servers, this.#calls));
   }
 

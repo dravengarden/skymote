@@ -1,11 +1,11 @@
 import assert from "node:assert/strict"; import { test } from "node:test";
-import { answer, api, base, raw, sleep, start, until } from "./server.ts";
+import { answer, api, raw, sleep, start, until } from "./server.ts";
 
 const run = async (code: string) => answer(await start(`RUN\n${code}`));
 
 test("only the owner gets in, and unknown sessions do not exist", async () => {
   assert.equal((await api("GET", "/sessions", undefined, "wrong")).status, 401); const id = crypto.randomUUID();
-  for (const [m, p] of [["GET", ""], ["POST", ""], ["DELETE", ""], ["POST", "/abort"], ["GET", "/events"]] as const) assert.equal((await api(m, `/sessions/${id}${p}`, m === "POST" ? { text: "x" } : undefined)).status, 404);
+  for (const [m, p] of [["GET", ""], ["POST", ""], ["DELETE", ""], ["POST", "/abort"]] as const) assert.equal((await api(m, `/sessions/${id}${p}`, m === "POST" ? { text: "x" } : undefined)).status, 404);
   assert.deepEqual((await raw(`session/${id}/stored`)).tables, []);
 });
 test("the model is offered only codemode", async () => { assert.equal(await answer(await start("TOOLS")), '["codemode"]'); });
@@ -39,23 +39,18 @@ test("a restart keeps the script, its quota and its running command", async () =
   await raw(`session/${id}/restart`); assert.match(await answer(id), /slept\n?\\?n?This script used all 100/);
   const after = await raw(`session/${id}/started`); assert.equal(after.length, before + 1); assert.equal(new Set(after).size, after.length);
 });
-test("events: entries, then idle; abort ends a run", async () => {
-  const id = await start("hello"); await answer(id); const events: any[] = [];
-  const ws = new WebSocket(`${base.replace("http", "ws")}/sessions/${id}/events`, { headers: { authorization: "Bearer test-token" } } as never); ws.onmessage = (e) => events.push(JSON.parse(String(e.data))); await new Promise((r) => { ws.onopen = r; });
-  await api("POST", `/sessions/${id}`, { text: "again" }); await until("idle", async () => events.at(-1)?.type === "idle");
-  assert.deepEqual(events.filter((e) => e.type === "entry").map((e) => [e.entry.role, e.entry.text]), [["user", "again"], ["assistant", "again"]]);
+test("the end of a run and its reason are told; abort ends one", async () => {
+  const id = await start("hello"); await answer(id); assert.deepEqual((await api("GET", `/sessions/${id}`))["end"], { reason: "end_turn" });
   await api("POST", `/sessions/${id}`, { text: `RUN\nawait tools.sandbox_create({ id: "a" }); await tools.sandbox_exec({ id: "a", command: "sleep 100" })` }); await until("command", async () => (await raw(`session/${id}/calls`)).length === 2);
-  const n = events.length; await api("POST", `/sessions/${id}/abort`); await until("idle", async () => events.slice(n).some((e) => e.type === "idle")); assert.ok((await raw(`session/${id}/calls`)).every((c: any) => c.ended_at !== null)); ws.close();
+  const during = await api("GET", `/sessions/${id}`); assert.equal(during["busy"], true); assert.equal(during["end"], undefined, "this is the end of the run before");
+  await api("POST", `/sessions/${id}/abort`); const after = await until("idle", async () => { const s = await api("GET", `/sessions/${id}`); return s["busy"] === false && s; }); assert.equal(after["end"].reason, "cancelled"); assert.ok((await raw(`session/${id}/calls`)).every((c: any) => c.ended_at !== null));
+  await raw(`session/${id}/restart`); await sleep(300); assert.equal((await api("GET", `/sessions/${id}`))["end"].reason, "cancelled");
+  await api("POST", `/sessions/${id}`, { text: "FAIL" }); const failed = await until("failure", async () => { const s = await api("GET", `/sessions/${id}`); return s["busy"] === false && s; }); assert.equal(failed["end"].reason, "error"); assert.match(failed["end"].message, /the model is gone/);
 });
-test("an idle session leaves memory while its client stays connected; a forgotten timer would prevent it", async () => {
-  const open = async () => {
-    const id = await start(`RUN\nawait tools.sandbox_create({ id: "a" }); return (await tools.sandbox_exec({ id: "a", command: "echo hi" })).stdout`); await answer(id); const events: any[] = [];
-    const ws = new WebSocket(`${base.replace("http", "ws")}/sessions/${id}/events`, { headers: { authorization: "Bearer test-token" } } as never); ws.onmessage = (e) => events.push(String(e.data)); await new Promise((r) => { ws.onopen = r; });
-    return { id, ws, events, boot: await raw(`session/${id}/boot`) };
-  };
+test("an idle session leaves memory; a forgotten timer would prevent it", async () => {
+  const open = async () => { const id = await start(`RUN\nawait tools.sandbox_create({ id: "a" }); return (await tools.sandbox_exec({ id: "a", command: "echo hi" })).stdout`); await answer(id); return { id, boot: await raw(`session/${id}/boot`) }; };
   const idle = await open(), held = await open(); await raw(`session/${held.id}/holdTimer`); await sleep(25_000);
   assert.notEqual(await raw(`session/${idle.id}/boot`), idle.boot, "it stayed in memory"); assert.equal(await raw(`session/${held.id}/boot`), held.boot, "this test proves nothing");
-  assert.equal(idle.ws.readyState, 1); await api("POST", `/sessions/${idle.id}`, { text: "awake" }); await until("events after sleep", async () => idle.events.at(-1)?.includes('"idle"') && idle.events.some((e) => e.includes("awake"))); idle.ws.close(); held.ws.close();
 });
 test("a long conversation is shortened for the model, and goes on", async () => {
   const id = await start(`RUN\nstore("k", "kept"); return "FIRST"`), say = async (text: string) => { const n = (await api("GET", `/sessions/${id}`))["entries"].length; await api("POST", `/sessions/${id}`, { text }); await until("reply", async () => { const s = await api("GET", `/sessions/${id}`); return s["busy"] === false && (s["entries"].length > n || n === 50); }); return answer(id); };
@@ -72,7 +67,7 @@ test("active time is counted and ends a run", async () => {
   await until("refusal", async () => (await api("POST", `/sessions/${id}`, { text: "more" })).status === 409, 5000); await raw("directory/x/limit", {}); await sleep(200);
 });
 test("the budget is shared by all sessions, counts what was used, and stops a run", async () => {
-  const used = async () => (await api("GET", "/usage"))["budgets"][0].used as number, id = await start("hello"); await answer(id);
+  const used = async () => (await api("GET", "/status"))["budgets"][0].used as number, id = await start("hello"); await answer(id);
   const before = await used(); assert.ok(before > 0); await api("POST", `/sessions/${id}`, { text: "x".repeat(8000) }); await until("counted", async () => (await used()) > before && (await api("GET", `/sessions/${id}`))["busy"] === false);
   assert.ok((await used()) - before < 0.02, "the reservation of the longest answer was not settled");
   // Room for the prompt check, but not for a request with everything the session already contains.

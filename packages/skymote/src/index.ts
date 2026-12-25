@@ -1,5 +1,6 @@
 import type { Env } from "./env.ts";
 import { handle } from "./worker.ts";
+export { Access } from "./access.ts";
 export { Connection } from "./acp/connection.ts";
 export { Directory } from "./directory.ts";
 export { Session } from "./session.ts";

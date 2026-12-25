@@ -3,6 +3,7 @@ import { fauxAssistantMessage, fauxProvider, fauxText, fauxThinking, fauxToolCal
 import type { Provider } from "@earendil-works/pi-ai/models";
 import type { Pool, SandboxProvider } from "@skymote/sandbox";
 import { memoryProvider } from "@skymote/sandbox/memory";
+import { Access as RealAccess } from "../../src/access.ts";
 import { Connection as RealConnection } from "../../src/acp/connection.ts";
 import { Directory as RealDirectory } from "../../src/directory.ts";
 import type { Env } from "../../src/env.ts";
@@ -94,22 +95,33 @@ let connection = "";
 export class Connection extends RealConnection {
   readonly #boot = crypto.randomUUID();
   boot() { return this.#boot; }
+  protected override recheckMs = 1500;
   static #broken = false;
   break(broken: boolean) { Connection.#broken = broken; }
   override async deliver(...args: Parameters<RealConnection["deliver"]>) { if (Connection.#broken) throw new Error("delivery fails"); return super.deliver(...args); }
-  override fetch() { connection = this.ctx.id.name!; return super.fetch(); }
+  override fetch(request: Request) { connection = this.ctx.id.name!; return super.fetch(request); }
   /** What a delivery to a client that left finds. */
   async stored() { return (await this.ctx.storage.list()).size; }
+}
+
+export class Access extends RealAccess {
+  #fails = false;
+  /** Every question fails, as if the object could not be reached. */
+  fail(fails: boolean) { this.#fails = fails; }
+  protected override get machines() { if (this.#fails) throw new Error("access fails"); return super.machines; }
+  age(name: string, ms: number) { this.ctx.storage.sql.exec("UPDATE machines SET expires_at = expires_at - ? WHERE name = ?", ms, name); }
 }
 
 export default {
   async fetch(request, env) {
     const url = new URL(request.url), [root, target, name, method] = url.pathname.split("/").slice(1);
     if (root !== "test") return worker.fetch(request, env);
+    // As if the secret had been set.
+    if (target === "enroll") return worker.fetch(new Request(new URL("/enroll", url), { method: "POST", headers: request.headers }), { ...env, ...await request.json() as object });
     const args = await request.json() as unknown[];
     if (target === "skill") { for (const [path, text] of Object.entries(args[0] as Record<string, string>)) await env.SKILLS.put(`releases/${env.RELEASE}/skills/${name}/${path}`, text); return Response.json(null); }
     if (target === "connection" && method === "name") return Response.json(connection);
-    const stub = (target === "connection" ? env.CONNECTION.getByName(decodeURIComponent(name!)) : target === "directory" ? env.DIRECTORY.getByName(env.OWNER) : env.SESSION.getByName(`${env.OWNER}/${name}`)) as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
+    const stub = (target === "connection" ? env.CONNECTION.getByName(decodeURIComponent(name!)) : target === "access" ? env.ACCESS.getByName("access") : target === "directory" ? env.DIRECTORY.getByName(env.OWNER) : env.SESSION.getByName(`${env.OWNER}/${name}`)) as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
     try { return Response.json((await stub[method!]!(...args)) ?? null); } catch (error) { return Response.json({ crash: String(error) }); }
   },
 } satisfies ExportedHandler<Env>;

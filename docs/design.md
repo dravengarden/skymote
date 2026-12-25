@@ -467,12 +467,30 @@ After a run that failed, prompts that wait still run (`afterFailedRun: "continue
 - **A release never changes.** Its name is the digest of the settings, instructions, skills and both built Workers. Its manifest is
   uploaded last, so one without a manifest is incomplete. The deployment of the main Worker is the only switch.
 - **The script Worker is named by its content,** because a script cannot go on in another version. It is deployed only if that
-  name does not exist.
+  name does not exist. After the switch the one that was bound before is deleted, if its name is ours.
 - **The digest does not depend on the place.** Wrangler writes the way from the configuration to the source into the code; it is
   left out of the digest. Otherwise every checkout would be another release.
-- **Access is confirmed separately,** and a secret that exists cannot be replaced by `apply`.
+- **Access is confirmed separately,** and `apply` does not touch secrets.
+- **A plan** is the digest of the live version, the release and the changes. So what a person has agreed to is what an agent deploys.
 - Two runs at once: the live version is checked again right before the switch. A small window remains, because Wrangler has no
   conditional deployment.
+
+### 12.2 Access
+
+`Access`, one object per deployment, holds the machines: name, SHA-256 of the token, end, last use. The Worker asks it at each request. A connection
+asks again before it handles any message, and before it sends something if the last answer is older than 60 seconds. If it cannot answer, nobody gets in.
+
+- **Adding a machine** needs the right to set secrets of the Worker. The digest of a new token is put into the secret `ENROLL_<id>` for a
+  moment, the token claims it at `POST /enroll`, and the secret is deleted. An id counts once. So no token can create another one, and there is
+  no key to set up before.
+- **Its own token per machine** proves only that the token is there, not that it is the same machine. A copy works until it is revoked or ends.
+- `OWNER_TOKEN` is the older, shared token. `skymote machines` shows when it was last used. It goes away when nobody needs it.
+
+### 12.3 The command
+
+It is made for agents first, and people get the same with nicer output: one JSON value with `--json`, errors with a fixed code and a hint what to do,
+exit codes, and no question that a program would have to answer. What cannot be undone, costs access or changes the deployment ends with exit
+code 3 instead, and says how to go on after the owner has agreed. Tokens are printed only on request, because an agent's output is stored.
 
 ## 13. Plan
 

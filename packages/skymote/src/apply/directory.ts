@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
+import { Problem } from "../problem.ts";
 import { checkBudgets, checkPrice, type Budget, type Price } from "../budget.ts";
 
 /** The settings of a deployment, as `skymote.jsonc` has them. */
@@ -12,7 +13,7 @@ export interface Settings {
   readonly budgets: readonly Budget[];
   /** The runner on a machine, through Workers VPC. */
   readonly sandbox?: { readonly vpcService: string; readonly audience: string };
-  readonly access: { readonly users: readonly { readonly name: string }[] };
+  readonly access: { /** How long the token of a machine lasts. */ readonly tokenDays: number; readonly users: readonly { readonly name: string }[] };
 }
 /** What a skill's files are, by their path below `skills/`. */
 export type Files = ReadonlyMap<string, { readonly file: string; readonly sha256: string }>;
@@ -53,7 +54,8 @@ export function checkSettings(value: unknown): Settings {
   checkBudgets(all["budgets"]);
   for (const budget of all["budgets"] as unknown[]) fields(budget, "A budget", ["window", "usd"]);
   const sandbox = all["sandbox"] === undefined ? undefined : fields(all["sandbox"], "`sandbox`", ["vpcService", "audience"]);
-  const users = fields(all["access"], "`access`", ["users"])["users"];
+  const { users, tokenDays = 90 } = fields(all["access"], "`access`", ["users"], ["tokenDays"]);
+  if (typeof tokenDays !== "number" || !Number.isInteger(tokenDays) || tokenDays < 1 || tokenDays > 3650) throw new Error("`access.tokenDays` is a whole number from 1 to 3650");
   if (!Array.isArray(users) || users.length !== 1) throw new Error("`access.users` has exactly one user for now");
   return {
     name: text(all["name"], "`name`", /^[a-z][a-z0-9-]{0,39}$/),
@@ -62,7 +64,7 @@ export function checkSettings(value: unknown): Settings {
     budgets: all["budgets"] as Budget[],
     ...(sandbox ? { sandbox: { vpcService: text(sandbox["vpcService"], "`sandbox.vpcService`", /^[0-9a-f-]{36}$/), audience: text(sandbox["audience"], "`sandbox.audience`", /^[\w.:/-]+$/) } } : {}),
     // It becomes part of the names of objects, where `/` and later `~` separate.
-    access: { users: users.map((user) => ({ name: text(fields(user, "A user", ["name"])["name"], "The name of a user", /^[a-z0-9][a-z0-9_-]{0,31}$/) })) },
+    access: { tokenDays, users: users.map((user) => ({ name: text(fields(user, "A user", ["name"])["name"], "The name of a user", /^[a-z0-9][a-z0-9_-]{0,31}$/) })) },
   };
 }
 
@@ -100,6 +102,9 @@ function readSkills(root: string): Files {
 
 /** Read and check everything, before anything is changed anywhere. */
 export function readDirectory(root: string): Directory {
+  try { return read(root); } catch (error) { throw new Problem("directory_invalid", error instanceof Error ? error.message : String(error), { hint: `Correct ${path.resolve(root)}` }); }
+}
+function read(root: string): Directory {
   const known = ["skymote.jsonc", "instructions.md", "skills"], settings = path.join(root, "skymote.jsonc");
   if (!existsSync(settings)) throw new Error(`${root} has no skymote.jsonc`);
   // A README and the like do no harm. Something that looks like a setting must not be ignored silently.

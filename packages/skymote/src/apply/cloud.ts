@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
+import { Problem } from "../problem.ts";
 import { canonical, sha256 } from "./directory.ts";
 
 /** A configuration for Wrangler. */
@@ -15,23 +16,31 @@ export interface Live {
 /** What `apply` needs from Cloudflare. "Not there" is an answer; everything else that goes wrong throws. */
 export interface Cloud {
   live(worker: string): Promise<Live | undefined>;
-  secrets(worker: string): Promise<string[]>;
   hasBucket(bucket: string): Promise<boolean>;
   createBucket(bucket: string): Promise<void>;
   get(bucket: string, key: string): Promise<string | undefined>;
   put(bucket: string, key: string, file: string): Promise<void>;
   /** The digest of what would be uploaded. */
   build(config: WorkerConfig): Promise<string>;
-  deploy(config: WorkerConfig, message: string, secretsFile?: string): Promise<void>;
+  /** Returns the address, if it has one. */
+  deploy(config: WorkerConfig, message: string): Promise<string | undefined>;
+  /** Delete a Worker with everything it has stored. */
+  remove(worker: string): Promise<void>;
+}
+/** What `machines add` needs. */
+export interface Secrets {
+  secrets(worker: string): Promise<string[]>;
+  putSecret(worker: string, name: string, value: string): Promise<void>;
+  removeSecret(worker: string, name: string): Promise<void>;
 }
 
-class Failed extends Error {
+class Failed extends Problem {
   readonly output: string;
-  constructor(what: string, output: string) { super(`Wrangler failed at \`${what}\`:\n${output.trim()}`); this.output = output; }
+  constructor(what: string, output: string) { super("cloudflare", `Wrangler failed at \`${what}\`:\n${output.trim()}`); this.output = output; }
 }
 
 /** Cloudflare through Wrangler, with the login that Wrangler has. `root` is where the workspace of Skymote is. */
-export class Wrangler implements Cloud {
+export class Wrangler implements Cloud, Secrets {
   readonly #root: string; readonly #profile: readonly string[]; readonly #cache: string;
   constructor(root: string, profile: string | undefined) {
     this.#root = root; this.#profile = profile === undefined ? [] : ["--profile", profile];
@@ -65,9 +74,12 @@ export class Wrangler implements Cloud {
       return sha256(canonical(parts.map((name) => [name, sha256(read(name))])));
     });
   }
-  async deploy(config: WorkerConfig, message: string, secretsFile?: string) {
-    await this.#with(config, (file) => this.#run(["deploy", "-c", file, "--message", message, ...(secretsFile === undefined ? [] : ["--secrets-file", path.resolve(secretsFile)])]));
+  deploy(config: WorkerConfig, message: string) {
+    return this.#with(config, async (file) => (await this.#run(["deploy", "-c", file, "--message", message])).match(/https:\/\/[\w.-]+\.workers\.dev/)?.[0]);
   }
+  async remove(worker: string) { await this.#run(["delete", "--name", worker, "--force"]); }
+  async putSecret(worker: string, name: string, value: string) { await this.#run(["secret", "put", name, "--name", worker], value); }
+  async removeSecret(worker: string, name: string) { await this.#run(["secret", "delete", name, "--name", worker]); }
 
   async #with<T>(config: WorkerConfig, work: (file: string, directory: string) => Promise<T>): Promise<T> {
     const directory = mkdtempSync(path.join(process.env["TMPDIR"] ?? tmpdir(), "skymote-apply-")), file = path.join(directory, "wrangler.json");
@@ -77,10 +89,11 @@ export class Wrangler implements Cloud {
   async #unless(absent: RegExp, args: string[]): Promise<string | undefined> {
     try { return await this.#run(args); } catch (error) { if (error instanceof Failed && absent.test(error.output)) return undefined; throw error; }
   }
-  #run(args: string[]): Promise<string> {
+  #run(args: string[], input?: string): Promise<string> {
     return new Promise((resolve, reject) => {
       const child = spawn(process.execPath, [path.join(this.#root, "node_modules/wrangler/bin/wrangler.js"), ...args, ...this.#profile],
-        { cwd: this.#root, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, CI: "1", NO_COLOR: "1", FORCE_COLOR: "0", WRANGLER_SEND_METRICS: "false", WRANGLER_CACHE_DIR: this.#cache } });
+        { cwd: this.#root, stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, CI: "1", NO_COLOR: "1", FORCE_COLOR: "0", WRANGLER_SEND_METRICS: "false", WRANGLER_CACHE_DIR: this.#cache } });
+      child.stdin.on("error", () => {}).end(input ?? ""); // it may not read this
       let out = "", all = "";
       child.stdout.setEncoding("utf8").on("data", (d: string) => { out += d; all += d; }); child.stderr.setEncoding("utf8").on("data", (d: string) => { all += d; });
       child.on("error", reject).on("close", (code) => (code === 0 ? resolve(out) : reject(new Failed(args.slice(0, 3).join(" "), all))));

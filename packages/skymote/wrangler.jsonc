@@ -8,15 +8,16 @@
   "preview_urls": false,
   "limits": { "cpu_ms": 60000 },
   "observability": { "enabled": true },
-  "secrets": { "required": ["OWNER_TOKEN"] },
   "ai": { "binding": "AI" },
   "durable_objects": { "bindings": [
     { "name": "SESSION", "class_name": "Session" },
     { "name": "DIRECTORY", "class_name": "Directory" },
-    { "name": "CONNECTION", "class_name": "Connection" }
+    { "name": "CONNECTION", "class_name": "Connection" },
+    { "name": "ACCESS", "class_name": "Access" }
   ] },
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["Session", "Directory"] },
-    { "tag": "v2", "new_sqlite_classes": ["Connection"] }
+    { "tag": "v2", "new_sqlite_classes": ["Connection"] },
+    { "tag": "v3", "new_sqlite_classes": ["Access"] }
   ]
 }

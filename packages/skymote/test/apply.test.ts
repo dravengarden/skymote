@@ -14,34 +14,33 @@ function directory(files: Record<string, string> = {}, settings: object = {}) {
 
 /** Cloudflare in memory. It fails before the change number `failAt`. */
 class Fake implements Cloud {
-  workers = new Map<string, { live: Live; secrets: string[] }>(); buckets = new Map<string, Map<string, string>>(); log: string[] = [];
+  workers = new Map<string, { live: Live }>(); buckets = new Map<string, Map<string, string>>(); log: string[] = [];
   failAt = Infinity; source = "one"; script = "one"; #changes = 0;
   #change(what: string) { if (++this.#changes === this.failAt) throw new Error("cut off"); this.log.push(what); }
   restart(failAt = Infinity) { this.#changes = 0; this.failAt = failAt; this.log = []; return this; }
   async live(worker: string) { return this.workers.get(worker)?.live; }
-  async secrets(worker: string) { return this.workers.get(worker)!.secrets; }
   async hasBucket(bucket: string) { return this.buckets.has(bucket); }
   async createBucket(bucket: string) { this.#change(`create ${bucket}`); this.buckets.set(bucket, new Map()); }
   async get(bucket: string, key: string) { return this.buckets.get(bucket)!.get(key); }
   async put(bucket: string, key: string, file: string) { this.#change(`put ${key.replace(/[0-9a-f]{32}/, "R")}`); this.buckets.get(bucket)!.set(key, readFileSync(file, "utf8")); }
   async build(config: WorkerConfig) { return sha256(config.name === "sky" ? this.source + JSON.stringify(config["define"]) : this.script); }
-  async deploy(config: WorkerConfig, _message: string, secretsFile?: string) {
+  async deploy(config: WorkerConfig, _message: string) {
     this.#change(`deploy ${config.name}`);
     const vars = Object.entries((config["vars"] ?? {}) as object).map(([name, v]) => (typeof v === "string" ? { name, type: "plain_text", text: v } : { name, type: "json", json: v }));
     const objects = (config["durable_objects"] as { bindings: object[] }).bindings.map((b) => ({ ...b, type: "durable_object_namespace", namespace_id: "x" })) as unknown as Live["bindings"];
     const buckets = ((config["r2_buckets"] ?? []) as { binding: string; bucket_name: string }[]).map((b) => ({ name: b.binding, type: "r2_bucket", bucket_name: b.bucket_name }));
-    const secrets = secretsFile ? Object.keys(JSON.parse(readFileSync(secretsFile, "utf8"))) : this.workers.get(config.name)?.secrets ?? [];
-    this.workers.set(config.name, { secrets, live: { id: `v${Math.random()}`, bindings: [...vars, ...objects, ...buckets, ...(config["ai"] ? [{ name: "AI", type: "ai", project: "p" }] : []), ...secrets.map((name) => ({ name, type: "secret_text" }))],
+    this.workers.set(config.name, { live: { id: `v${Math.random()}`, bindings: [...vars, ...objects, ...buckets, ...(config["ai"] ? [{ name: "AI", type: "ai", project: "p" }] : [])],
       runtime: { migration_tag: (config["migrations"] as { tag: string }[]).at(-1)!.tag, compatibility_date: config["compatibility_date"], compatibility_flags: config["compatibility_flags"], limits: config["limits"], usage_model: "standard" } } });
+    return `https://${config.name}.example.workers.dev`;
   }
+  async remove(worker: string) { this.#change(`remove ${worker}`); assert.ok(this.workers.delete(worker)); }
   get release() { return this.workers.get("sky")!.live.bindings.find((b) => b.name === "RELEASE")!["text"] as string; }
 }
-const secretsFile = path.join(base, "secrets.json"); writeFileSync(secretsFile, `{"OWNER_TOKEN":"never shown"}`);
-const all: Options = { yes: true, allowAccessChange: true, secretsFile };
+const all: Options = { yes: true, allowAccessChange: true };
 async function run(at: string, cloud: Cloud, options: Options = { yes: true }, answers: (boolean | undefined)[] = []) {
   let said = "";
-  const result = await apply(at, root, () => cloud, { say: (t) => { said += `${t}\n`; }, ask: async (q) => { said += `${q}\n`; return answers.shift(); } }, options);
-  return { result, said };
+  const { status: result, ...more } = await apply(at, root, () => cloud, { say: (t) => { said += `${t}\n`; }, ask: async (q) => { said += `${q}\n`; return answers.shift(); } }, options);
+  return { result, said, ...more };
 }
 const created = async (at = directory()) => { const cloud = new Fake(); await run(at, cloud, all); return cloud.restart(); };
 
@@ -63,18 +62,18 @@ test("skills: whole, visible, and inside the directory", () => {
 
 test("from nothing: everything is created in order, and a second time there is nothing to do", async () => {
   const cloud = new Fake(), at = directory({ "skills/a/SKILL.md": skill("a") });
-  await assert.rejects(run(at, cloud, { yes: true, allowAccessChange: true }), /--secrets-file/); assert.deepEqual(cloud.log, []);
-  await assert.rejects(run(at, cloud, { yes: true, secretsFile }), /--allow-access-change/); assert.deepEqual(cloud.log, []);
-  const { said } = await run(at, cloud, all);
+  await assert.rejects(run(at, cloud), { code: "confirmation_needed", exit: 3, hint: /--allow-access-change/ }); assert.deepEqual(cloud.log, []);
+  const { said, url } = await run(at, cloud, all);
   assert.deepEqual(cloud.log, ["create sky-skills", "put releases/R/skills/a/SKILL.md", "put releases/R/manifest.json", `deploy sky-script-${sha256("one").slice(0, 8)}`, "deploy sky"]);
-  assert.match(said, /Who has access:\n  \+ OWNER: ann\n  \+ secret OWNER_TOKEN\n/); assert.doesNotMatch(said, /never shown/);
+  assert.match(said, /Who has access:\n  \+ OWNER: ann\n  \+ TOKEN_DAYS: 90\n\n/); assert.equal(url, "https://sky.example.workers.dev");
   assert.equal((await run(at, cloud.restart())).result, "nothing"); assert.deepEqual(cloud.log, []);
 });
 test("stopped before any change and run again, the result is the same", async () => {
   const old = directory({ "skills/a/SKILL.md": skill("a") }), at = directory({ "instructions.md": "Be brief", "skills/a/SKILL.md": skill("a", "new"), "skills/b/SKILL.md": skill("b") }, { budgets: [{ window: "7d", usd: 6 }] });
-  const whole = await created(old); whole.script = "two"; await run(at, whole); const steps = whole.log.length; assert.equal(steps, 5);
+  const whole = await created(old); whole.script = "two"; await run(at, whole); const steps = whole.log.length; assert.equal(steps, 6);
   for (let step = 1; step <= steps; step++) {
     const cloud = await created(old), before = cloud.release; cloud.script = "two";
+    if (step === steps) { assert.match((await run(at, cloud.restart(step))).said, /could not be deleted: cut off/); assert.equal(cloud.release, whole.release); continue; } // it was switched already
     await assert.rejects(run(at, cloud.restart(step)), /cut off/); assert.equal(cloud.release, before, "nothing is switched before the end");
     await run(at, cloud.restart());
     assert.equal(cloud.release, whole.release); assert.deepEqual(new Map([...cloud.buckets.get("sky-skills")!].sort()), new Map([...whole.buckets.get("sky-skills")!].sort()));
@@ -102,14 +101,28 @@ test("a change made elsewhere is found and undone", async () => {
 test("what must never happen is refused before any change", async () => {
   const at = directory(), cloud = await created(at), sky = cloud.workers.get("sky")!, live = sky.live;
   await assert.rejects(run(directory({}, { access: { users: [{ name: "bob" }] } }), cloud, { yes: true, allowAccessChange: true }), /called ann/);
-  sky.secrets = []; await assert.rejects(run(at, cloud), /no secret OWNER_TOKEN/); sky.secrets = ["OWNER_TOKEN"];
-  await assert.rejects(run(at, cloud, all), /exactly what is missing \(nothing\)/);
   sky.live = { ...live, runtime: { ...live.runtime, migration_tag: "v99" } }; await assert.rejects(run(at, cloud), /newer Skymote/); sky.live = live;
   assert.deepEqual(cloud.log, []);
 });
 test("without an answer nothing happens, and not over somebody else's deployment", async () => {
   const cloud = await created(), at = directory({ "instructions.md": "Be brief" });
-  await assert.rejects(run(at, cloud, {}), /--yes/); assert.equal((await run(at, cloud, {}, [false])).result, "declined"); assert.deepEqual(cloud.log, []);
+  await assert.rejects(run(at, cloud, {}), { code: "confirmation_needed", hint: /--plan/ }); assert.equal((await run(at, cloud, {}, [false])).result, "declined"); assert.deepEqual(cloud.log, []);
   const put = cloud.put.bind(cloud); cloud.put = async (...a) => { await put(...a); const sky = cloud.workers.get("sky")!; sky.live = { ...sky.live, id: "other" }; };
   await assert.rejects(run(at, cloud), /Somebody else/); assert.ok(!cloud.log.some((l) => l === "deploy sky"));
+});
+test("a plan is deployed only as it was shown", async () => {
+  const cloud = await created(), at = directory({ "instructions.md": "Be brief" }), { plan, changes } = await run(at, cloud, { dryRun: true });
+  assert.deepEqual(changes, [{ what: "instructions.md", access: false, from: true, to: true }]);
+  await assert.rejects(run(directory({ "instructions.md": "Be rude" }), cloud, { plan }), { code: "plan_changed", exit: 3 });
+  const sky = cloud.workers.get("sky")!, { live } = sky; sky.live = { ...live, id: "other" }; await assert.rejects(run(at, cloud, { plan }), { code: "plan_changed" }); sky.live = live;
+  assert.deepEqual(cloud.log, []); assert.equal((await run(at, cloud, { plan })).result, "deployed");
+  const access = directory({}, { access: { ...SETTINGS.access, tokenDays: 30 } }), shown = await run(access, cloud, { dryRun: true });
+  assert.deepEqual(shown.changes.filter((c) => c.access), [{ what: "TOKEN_DAYS", access: true, from: 90, to: 30 }]);
+  await assert.rejects(run(access, cloud, { plan: shown.plan }), { code: "confirmation_needed" }, "a plan alone does not change access"); await run(access, cloud, { plan: shown.plan, allowAccessChange: true });
+});
+test("the script Worker that is replaced is deleted, and never another one", async () => {
+  const at = directory(), cloud = await created(at); cloud.script = "two"; const { removed } = await run(at, cloud);
+  assert.equal(removed, `sky-script-${sha256("one").slice(0, 8)}`); assert.ok(!cloud.workers.has(removed!)); assert.equal(cloud.workers.size, 2);
+  const sky = cloud.workers.get("sky")!; cloud.workers.set("other-script", sky); sky.live = { ...sky.live, bindings: sky.live.bindings.map((b) => (b.name === "SCRIPT" ? { ...b, script_name: "other-script" } : b)) };
+  await run(at, cloud); assert.ok(cloud.workers.has("other-script"));
 });

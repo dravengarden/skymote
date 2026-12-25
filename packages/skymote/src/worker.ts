@@ -1,16 +1,8 @@
+import { ask, enroll, identify } from "./access.ts";
 import type { Env } from "./env.ts";
 
 const json = (value: unknown, status = 200) => Response.json(value, { status });
 const refuse = (error: string, status = 400) => json({ error }, status);
-const digest = (text: string) => crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-
-/** The user a request comes from. Version 1 has one owner with one token. */
-async function identify(request: Request, env: Env): Promise<string | undefined> {
-  const token = request.headers.get("authorization")?.match(/^Bearer (\S+)$/)?.[1];
-  if (!token || !env.OWNER_TOKEN) return undefined;
-  return crypto.subtle.timingSafeEqual(await digest(token), await digest(env.OWNER_TOKEN)) ? env.OWNER : undefined;
-}
-
 async function body(request: Request): Promise<Record<string, unknown>> {
   if (Number(request.headers.get("content-length") ?? 0) > 2_000_000) return {};
   const value = await request.json().catch(() => undefined);
@@ -25,20 +17,38 @@ async function body(request: Request): Promise<Record<string, unknown>> {
  * PATCH  /sessions/:id          { title?, pinned? }
  * DELETE /sessions/:id
  * POST   /sessions/:id/abort
- * GET    /sessions/:id/events   WebSocket with events
  * GET    /acp                   WebSocket with the Agent Client Protocol, version 2
- * GET    /usage                 what the model cost, per budget
+ * GET    /status                who is asking, the release, and what the model cost, per budget
+ * GET    /machines              who has access
+ * DELETE /machines/:name        end the access of a machine
+ * POST   /enroll                a new machine with its own token; see `skymote machines add`
  */
 export async function handle(request: Request, env: Env): Promise<Response> {
-  const user = await identify(request, env);
-  if (user === undefined) return refuse("Unauthorized", 401);
   const url = new URL(request.url), [root, id, action, ...rest] = url.pathname.split("/").slice(1), { method } = request;
+  if (root === "enroll" && id === undefined && method === "POST") {
+    const machine = await enroll(request, env);
+    return machine ? json({ name: machine.name, expiresAt: machine.expiresAt }) : refuse("Unauthorized", 401);
+  }
+  let caller;
+  try { caller = await identify(request, env); } catch (error) { console.error("access", error); return refuse("It is not known who has access. Try again", 503); }
+  if (!caller) return refuse("Unauthorized", 401);
+  const { user } = caller;
   if (root === "acp" && !id) {
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return refuse("Expected a WebSocket", 426);
-    // The object needs only the socket. The token stays here.
-    return env.CONNECTION.getByName(`${user}/${crypto.randomUUID()}`).fetch("https://connection/", { headers: { upgrade: "websocket" } });
+    // The token stays here. The object only has to know whom to ask about.
+    return env.CONNECTION.getByName(`${user}/${crypto.randomUUID()}`).fetch("https://connection/", { headers: { upgrade: "websocket", "skymote-machine": caller.machine } });
   }
-  if (root === "usage" && id === undefined) return method === "GET" ? json({ budgets: await env.DIRECTORY.getByName(user).use() }) : refuse("Method not allowed", 405);
+  if (root === "status" && id === undefined) return method !== "GET" ? refuse("Method not allowed", 405)
+    : json({ user, machine: caller.name ?? null, expiresAt: caller.expiresAt ?? null, release: env.RELEASE ?? null, model: env.MODEL, budgets: await env.DIRECTORY.getByName(user).use() });
+  if (root === "machines" && action === undefined) {
+    if (id === undefined) {
+      if (method !== "GET") return refuse("Method not allowed", 405);
+      const [machines, ownerUsedAt] = await Promise.all([ask(env, (a) => a.list(user)), ask(env, (a) => a.ownerUsed())]);
+      return json({ machines: machines.map(({ user: _, id, ...m }) => ({ ...m, current: id === caller.machine })), ownerToken: env.OWNER_TOKEN ? { usedAt: ownerUsedAt } : null });
+    }
+    if (method !== "DELETE") return refuse("Method not allowed", 405);
+    return await ask(env, (a) => a.revoke(user, id)) ? json({ name: id }) : refuse("No such machine", 404);
+  }
   if (root !== "sessions" || rest.length) return refuse("Not found", 404);
   const directory = env.DIRECTORY.getByName(user), session = (of: string) => env.SESSION.getByName(`${user}/${of}`);
   const prompt = async (of: string, b: Record<string, unknown>) => {
@@ -60,7 +70,6 @@ export async function handle(request: Request, env: Env): Promise<Response> {
   // Nothing reaches a session that does not exist: a request to it would create it again.
   const info = await directory.get(id);
   if (!info) return refuse("No such session", 404);
-  if (action === "events" && method === "GET") return session(id).fetch(request);
   if (action === "abort" && method === "POST") { await session(id).abort(); return json({ id }); }
   if (action) return refuse("Not found", 404);
   if (method === "GET") return json({ ...info, ...(await session(id).entries(Number(url.searchParams.get("before")) || undefined)) });

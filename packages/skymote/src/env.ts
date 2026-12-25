@@ -1,4 +1,5 @@
 import type { CodemodeRemote } from "@earendil-works/pi-codemode/portable";
+import type { Access } from "./access.ts";
 import type { Connection } from "./acp/connection.ts";
 import type { Budget, Price } from "./budget.ts";
 import type { Directory } from "./directory.ts";
@@ -9,6 +10,8 @@ export interface Env {
   readonly DIRECTORY: DurableObjectNamespace<Directory>;
   /** One object per open ACP connection, named `<user>/<random>`. */
   readonly CONNECTION: DurableObjectNamespace<Connection>;
+  /** One object, named `access`. */
+  readonly ACCESS: DurableObjectNamespace<Access>;
   /** `CodemodeSandbox` of the script Worker. */
   readonly SCRIPT: { getByName(name: string): CodemodeRemote };
   readonly AI: Ai;
@@ -23,6 +26,8 @@ export interface Env {
   readonly OWNER: string;
   /** The release that `skymote apply` deployed. Its skills are in the bucket below `releases/<release>/skills/`. */
   readonly RELEASE?: string;
-  /** Secret. Whoever has it is the owner. */
-  readonly OWNER_TOKEN: string;
+  /** How long the token of a machine lasts. */
+  readonly TOKEN_DAYS?: number;
+  /** Secret, from the time before every machine had its own token. Whoever has it is the owner. */
+  readonly OWNER_TOKEN?: string;
 }

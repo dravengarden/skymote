@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import type { ContentBlock, InitializeResponse, ListSessionsResponse, SessionUpdate } from "@agentclientprotocol/sdk/experimental/v2";
 import { withDeadline } from "@skymote/sandbox";
+import { still } from "../access.ts";
 import type { Env } from "../env.ts";
 import type { SessionInfo } from "../sessions.ts";
 
@@ -14,10 +15,12 @@ const MAX_BLOCKS = 500_000;
 /** After so many characters the client has to show that it has received them, and how long that may take. */
 const WINDOW = 500_000, WINDOW_MS = 25_000;
 const VERSION = 2;
+/** Closed because the token has ended or was revoked. The next attempt gets a 401. */
+const NO_ACCESS = 4401;
 
 type Params = Record<string, unknown>;
 /** What is remembered while the object sleeps. It is gone with the socket, so nothing has to be cleaned up. */
-type Memory = { ready: boolean; open: string[] };
+type Memory = { machine: string; ready: boolean; open: string[] };
 
 class Refusal extends Error {
   readonly code: number; readonly data?: unknown;
@@ -52,11 +55,18 @@ export class Connection extends DurableObject<Env> {
   /** How often the client has stopped a session. */
   #stops = new Map<string, number>();
 
-  /** Only the Worker calls this, after it checked who it is. The name of the object says who. */
-  override async fetch(): Promise<Response> {
+  /** For so long an answer about access is good for what is sent to the client. */
+  protected recheckMs = 60_000;
+  /** When the client was last known to have access, and the check that runs now. Checks run one after the other, so messages keep their order. */
+  #trusted = -Infinity;
+  #checks: Promise<unknown> = Promise.resolve();
+
+  /** Only the Worker calls this, after it checked who it is. The name of the object says which user, the header which machine. */
+  override async fetch(request: Request): Promise<Response> {
     const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
     this.ctx.acceptWebSocket(server);
-    server.serializeAttachment({ ready: false, open: [] } satisfies Memory);
+    server.serializeAttachment({ machine: request.headers.get("skymote-machine") ?? "", ready: false, open: [] } satisfies Memory);
+    this.#trusted = Date.now();
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -67,14 +77,16 @@ export class Connection extends DurableObject<Env> {
     try { message = JSON.parse(data); } catch { return this.#send(socket, { id: null, error: { code: -32700, message: "This is not JSON" } }); }
     const { id, method, params } = (message !== null && typeof message === "object" ? message : {}) as Params;
     const known = typeof id === "string" || typeof id === "number" || id === null;
+    if (known && method === undefined) return this.#answers.get(String(id))?.(); // only frees memory
+    if (!(await this.#allowed(socket))) return;
     if (typeof method !== "string" || (id !== undefined && !known)) {
-      if (known && method === undefined) return this.#answers.get(String(id))?.();
       return this.#send(socket, { id: null, error: { code: -32600, message: "This is not a request" } });
     }
     const given = params !== null && typeof params === "object" ? params as Params : {};
     try {
       if (id === undefined) return await this.#notified(socket, method, given);
-      this.#send(socket, { id, result: await this.#answer(socket, method, given) });
+      const result = await this.#answer(socket, method, given); // can take long
+      if (await this.#trusts(socket)) this.#send(socket, { id, result });
     } catch (error) {
       if (error instanceof Lost) return socket.close(1011, "The outcome of a prompt is not known");
       if (!(error instanceof Refusal)) console.error(method, error);
@@ -89,16 +101,35 @@ export class Connection extends DurableObject<Env> {
   async #left(socket: WebSocket) {
     try { socket.close(); } catch { /* it is closed already */ }
     const { open } = this.#memory(socket);
-    socket.serializeAttachment({ ready: false, open: [] } satisfies Memory);
+    this.#remember(socket, { ready: false, open: [] });
     await Promise.all(open.map((id) => this.#session(id).unsubscribe(this.ctx.id.name!)));
   }
+
+  /** Whether the client still has access. If not, or if that cannot be found out, the socket is closed. */
+  #allowed(socket: WebSocket): Promise<boolean> {
+    const result = this.#checks.then(async () => {
+      if (socket.readyState !== WebSocket.OPEN) return false;
+      const { machine } = this.#memory(socket);
+      if (!machine) { socket.close(1012, "Skymote was updated"); return false; } // from before machines had tokens
+      try {
+        if (await still(this.env, this.#user, machine)) { this.#trusted = Date.now(); return true; }
+        socket.close(NO_ACCESS, "This machine has no access");
+      } catch (error) { console.error("access", error); socket.close(1013, "It is not known who has access"); }
+      return false;
+    });
+    this.#checks = result;
+    return result;
+  }
+
+  /** Whether something may be sent to it now. */
+  async #trusts(socket: WebSocket) { return Date.now() - this.#trusted < this.recheckMs || await this.#allowed(socket); }
 
   // Calls from a session.
 
   /** `false` if nobody listens. */
   async deliver(sessionId: string, updates: SessionUpdate[]): Promise<boolean> {
     const socket = this.ctx.getWebSockets()[0];
-    if (!socket || socket.readyState !== WebSocket.OPEN || !this.#memory(socket).open.includes(sessionId)) return false;
+    if (!socket || !(await this.#trusts(socket)) || socket.readyState !== WebSocket.OPEN || !this.#memory(socket).open.includes(sessionId)) return false;
     for (const update of updates) this.#send(socket, { method: "session/update", params: { sessionId, update } });
     try { await this.#read(socket); return true; } catch { this.drop(); return false; }
   }

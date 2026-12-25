@@ -2,13 +2,25 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Cloud, Live, WorkerConfig } from "./cloud.ts";
+import { EXIT, Problem } from "../problem.ts";
 import { canonical, parseJsonc, readDirectory, sha256, type Directory } from "./directory.ts";
 
 /** What a release consists of. It is stored beside its skills, last of all, and never changed. */
 interface Manifest { readonly version: 1; readonly settings: unknown; readonly instructions: string; readonly skills: Readonly<Record<string, string>>; readonly worker: string; readonly script: string }
-export interface Options { readonly dryRun?: boolean; readonly yes?: boolean; readonly allowAccessChange?: boolean; readonly secretsFile?: string | undefined }
+/** With `plan`, only what was shown under this name is deployed. */
+export interface Options { readonly dryRun?: boolean; readonly yes?: boolean; readonly plan?: string | undefined; readonly allowAccessChange?: boolean }
 export interface Terminal { say(text: string): void; /** `undefined` if nobody can be asked. */ ask(question: string): Promise<boolean | undefined> }
-interface Change { readonly access: boolean; readonly text: string }
+/** One difference. `access` is set if it is about who gets in. */
+export interface Change { readonly what: string; readonly access: boolean; readonly from?: unknown; readonly to?: unknown }
+export interface Outcome {
+  readonly status: "nothing" | "shown" | "declined" | "deployed";
+  readonly name: string; readonly release: string; readonly previous: string | null;
+  /** Names exactly these changes of exactly this live version. */
+  readonly plan: string; readonly changes: readonly Change[];
+  readonly url?: string; readonly removed?: string;
+  /** Until then the old version, or for a new Worker an error of Cloudflare, may still answer here and there. */
+  readonly settlesInSeconds?: number;
+}
 
 const UPLOADS = 4;
 const read = (file: string) => parseJsonc(readFileSync(file, "utf8")) as Record<string, unknown>;
@@ -24,7 +36,7 @@ function workers(root: string, { settings, instructions }: Directory): { main: W
   return {
     script: { ...load("script-worker"), name: `${name}-script` },
     main: { ...load("skymote"), name,
-      vars: { OWNER: access.users[0]!.name, MODEL: model.id, PRICE: model.price, BUDGETS: budgets },
+      vars: { OWNER: access.users[0]!.name, MODEL: model.id, PRICE: model.price, BUDGETS: budgets, TOKEN_DAYS: access.tokenDays },
       r2_buckets: [{ binding: "SKILLS", bucket_name: `${name}-skills` }],
       // Only this Worker's identity is accepted by the runner at the other end.
       ...(sandbox ? { vpc_services: [{ binding: "HAWK", service_id: sandbox.vpcService }], oidc_tokens: [{ binding: "HAWK_TOKEN", audience: sandbox.audience }] } : {}),
@@ -65,13 +77,20 @@ function present({ bindings }: Live): Map<string, string> {
 }
 const variable = (live: Live | undefined, name: string) => { const text = live?.bindings.find((b) => b.name === name && b.type === "plain_text")?.["text"]; return typeof text === "string" ? text : undefined; };
 
-function compare(before: ReadonlyMap<string, string>, after: ReadonlyMap<string, string>, show: (key: string, value: string) => string, access: (key: string) => boolean = () => false): Change[] {
+/** The differences of two sets of values in canonical form. Without `values` only the names are told. */
+function compare(before: ReadonlyMap<string, string>, after: ReadonlyMap<string, string>, { prefix = "", values = true, access = [] }: { prefix?: string; values?: boolean; access?: readonly string[] } = {}): Change[] {
+  // `true` stands for something that has no value to show.
+  const show = (text: string) => { if (!values) return true; const v = JSON.parse(text) as { value?: unknown } | null; return (v !== null && typeof v === "object" && "value" in v ? v.value : v) ?? true; };
   return [...new Set([...before.keys(), ...after.keys()])].sort().flatMap((key) => {
     const old = before.get(key), now = after.get(key);
-    if (old === now) return [];
-    const text = old === undefined ? `+ ${show(key, now!)}` : now === undefined ? `- ${show(key, old)}` : show(key, old) === show(key, now) ? `~ ${show(key, now)}` : `~ ${show(key, old)}\n    → ${show(key, now)}`;
-    return [{ access: access(key), text }];
+    return old === now ? [] : [{ what: prefix + key, access: access.includes(key), ...(old === undefined ? {} : { from: show(old) }), ...(now === undefined ? {} : { to: show(now) }) }];
   });
+}
+function line({ what, from, to }: Change): string {
+  const value = (v: unknown) => (v === true ? "" : `: ${typeof v === "string" ? v : canonical(v)}`);
+  if (from === undefined) return `  + ${what}${value(to)}`;
+  if (to === undefined) return `  - ${what}${value(from)}`;
+  return value(from) === value(to) ? `  ~ ${what}` : `  ~ ${what}${value(from)}\n    → ${what}${value(to)}`;
 }
 /** Settings of the Worker that are not bindings. */
 const runtimeOf = (r: Readonly<Record<string, unknown>>) => new Map(["compatibility_date", "compatibility_flags", "limits"].map((key) => [key, canonical(r[key] ?? null)]));
@@ -79,11 +98,11 @@ const runtimeOf = (r: Readonly<Record<string, unknown>>) => new Map(["compatibil
 /** Fails if this version of Skymote does not know what the deployed one did to the stored objects. */
 function checkMigrations(main: WorkerConfig, live: Live) {
   const tags = (main["migrations"] as { tag: string }[]).map((m) => m.tag), tag = live.runtime["migration_tag"];
-  if (tag != null && !tags.includes(String(tag))) throw new Error(`The deployed Worker has the objects of a newer Skymote (${String(tag)}). Use that version or a later one`);
+  if (tag != null && !tags.includes(String(tag))) throw new Problem("newer_deployed", `The deployed Worker has the objects of a newer Skymote (${String(tag)})`, { hint: "Use that version of Skymote or a later one" });
 }
 
 /** Make the deployment what the directory says. `root` is where the workspace of Skymote is. */
-export async function apply(at: string, root: string, connect: (directory: Directory) => Cloud, terminal: Terminal, options: Options = {}): Promise<"nothing" | "shown" | "declined" | "deployed"> {
+export async function apply(at: string, root: string, connect: (directory: Directory) => Cloud, terminal: Terminal, options: Options = {}): Promise<Outcome> {
   const directory = readDirectory(at), { settings, skills } = directory, { name } = settings, cloud = connect(directory);
   const configs = workers(root, directory), bucket = `${name}-skills`;
 
@@ -96,47 +115,37 @@ export async function apply(at: string, root: string, connect: (directory: Direc
   const manifest: Manifest = { version: 1, settings: kept, instructions: sha256(directory.instructions), skills: Object.fromEntries([...skills].map(([key, file]) => [key, file.sha256])), worker: built, script };
   const release = sha256(canonical(manifest)).slice(0, 32), config = complete(configs.main, script, release);
 
-  // Secrets are only looked for by name.
-  const needed = (configs.main["secrets"] as { required: string[] }).required, there = live ? await cloud.secrets(name) : [];
-  const missing = needed.filter((secret) => !there.includes(secret));
-  if (missing.length && !options.secretsFile) throw new Error(live ? `The Worker ${name} has no secret ${missing.join(", ")}. Set it with \`wrangler secret put\`` : `${name} does not exist yet. Give its secrets (${missing.join(", ")}) with --secrets-file`);
-  if (options.secretsFile) {
-    // A secret that is there would be replaced without being shown.
-    const given = Object.keys(JSON.parse(readFileSync(options.secretsFile, "utf8")) as object).sort();
-    if (canonical(given) !== canonical([...missing].sort())) throw new Error(`The file with secrets must contain exactly what is missing (${missing.join(", ") || "nothing"}). Change others with \`wrangler secret put\``);
-  }
-
   const owner = variable(live, "OWNER");
-  if (owner !== undefined && owner !== settings.access.users[0]!.name) throw new Error(`The user is called ${owner}. With another name all sessions would be hidden`);
+  if (owner !== undefined && owner !== settings.access.users[0]!.name) throw new Problem("user_renamed", `The user is called ${owner}. With another name all sessions would be hidden`, { hint: `Set the name in access.users to ${owner}` });
 
   const hasBucket = await cloud.hasBucket(bucket), running = variable(live, "RELEASE");
   const last = running !== undefined && hasBucket ? await cloud.get(bucket, manifestOf(running)) : undefined, before = last === undefined ? undefined : JSON.parse(last) as Manifest;
-  const show = (key: string, value: string) => { const v = (JSON.parse(value) as { value: unknown }).value; return `${key}${v === null ? "" : `: ${typeof v === "string" ? v : canonical(v)}`}`; };
   const wanted = expected(config), found = live ? present(live) : new Map<string, string>();
   wanted.delete("RELEASE"); found.delete("RELEASE");
   const changes: Change[] = [
-    ...compare(found, wanted, show, (key) => key === "OWNER"),
-    ...compare(live ? runtimeOf(live.runtime) : new Map(), runtimeOf(configs.main), (key, value) => `${key}: ${value}`),
-    ...compare(new Map(Object.entries(before?.skills ?? {})), new Map(Object.entries(manifest.skills)), (key) => `skills/${key}`),
-    ...(before?.instructions === manifest.instructions ? [] : before || directory.instructions ? [{ access: false, text: "~ instructions.md" }] : []),
-    ...(before?.worker === built ? [] : [{ access: false, text: live && !before ? "~ the program (what is deployed is not known)" : "~ the program" }]),
-    ...missing.map((secret) => ({ access: true, text: `+ secret ${secret}` })),
+    ...compare(found, wanted, { access: ["OWNER", "TOKEN_DAYS"] }),
+    ...compare(live ? runtimeOf(live.runtime) : new Map(), runtimeOf(configs.main)),
+    ...compare(new Map(Object.entries(before?.skills ?? {})), new Map(Object.entries(manifest.skills)), { prefix: "skills/", values: false }),
+    ...(before?.instructions === manifest.instructions ? [] : before || directory.instructions ? [{ what: "instructions.md", access: false, from: true, to: true }] : []),
+    ...(before?.worker === built ? [] : [{ what: live && !before ? "the program (what is deployed is not known)" : "the program", access: false, ...(live ? { from: true } : {}), to: true }]),
   ];
-  if (live && running === release && changes.length === 0) { terminal.say(`${name} is up to date (release ${release}).`); return "nothing"; }
+  const plan = sha256(canonical({ live: live?.id ?? null, release, changes })).slice(0, 12), outcome = { name, release, previous: running ?? null, plan, changes };
+  if (live && running === release && changes.length === 0) { terminal.say(`${name} is up to date (release ${release}).`); return { status: "nothing", ...outcome }; }
 
-  const access = changes.filter((c) => c.access), others = changes.filter((c) => !c.access), lines = (list: Change[]) => list.map((c) => `  ${c.text}`).join("\n");
+  const access = changes.filter((c) => c.access), others = changes.filter((c) => !c.access), lines = (list: Change[]) => list.map(line).join("\n");
   terminal.say(live ? `Changes of ${name}, from ${running === undefined ? "a version without a release" : `release ${running}`} to ${release}:` : `${name} will be created, with release ${release}:`);
   if (access.length) terminal.say(`\nWho has access:\n${lines(access)}`);
   terminal.say(`\n${access.length ? "Everything else" : "Access stays as it is. Everything else"}:\n${others.length ? lines(others) : "  no difference"}\n`);
-  if (options.dryRun) return "shown";
+  if (options.dryRun) { terminal.say(`To deploy exactly this: skymote apply ${at} --plan ${plan}${access.length ? " --allow-access-change" : ""}`); return { status: "shown", ...outcome }; }
+  if (options.plan !== undefined && options.plan !== plan) throw new Problem("plan_changed", `This is not plan ${options.plan} any more, but ${plan}. Nothing was changed`, { exit: EXIT.confirm, hint: "Look at the changes again, and use the new plan", data: outcome });
 
-  const agree = async (question: string, already: boolean | undefined, flag: string) => {
+  const agree = async (question: string, already: boolean | undefined, message: string, hint: string) => {
     const answer = already || await terminal.ask(question);
-    if (answer === undefined) throw new Error(`Nobody can be asked here. Use ${flag}`);
+    if (answer === undefined) throw new Problem("confirmation_needed", message, { exit: EXIT.confirm, hint, data: outcome });
     return answer;
   };
-  if (access.length && !await agree("Change who has access?", options.allowAccessChange, "--allow-access-change")) return "declined";
-  if (!await agree("Deploy this?", options.yes, "--yes")) return "declined";
+  if (access.length && !await agree("Change who has access?", options.allowAccessChange, "This changes who has access, and nobody can be asked here", "Show the owner the changes with `access`. If they agree, add --allow-access-change")) return { status: "declined", ...outcome };
+  if (!await agree("Deploy this?", options.yes || options.plan !== undefined, "Nobody can be asked here", `If these changes are wanted, use --plan ${plan}`)) return { status: "declined", ...outcome };
 
   if (!hasBucket) await cloud.createBucket(bucket);
   if (await cloud.get(bucket, manifestOf(release)) === undefined) {
@@ -149,10 +158,18 @@ export async function apply(at: string, root: string, connect: (directory: Direc
   }
   const message = `skymote apply: release ${release}`;
   if (!await cloud.live(script)) { terminal.say(`Deploying ${script}`); await cloud.deploy({ ...configs.script, name: script }, message); }
-  if ((await cloud.live(name))?.id !== live?.id) throw new Error(`Somebody else has deployed ${name} meanwhile. Nothing was switched; run this again`);
+  if ((await cloud.live(name))?.id !== live?.id) throw new Problem("deployed_meanwhile", `Somebody else has deployed ${name} meanwhile. Nothing was switched`, { hint: "Run this again" });
   terminal.say(`Deploying ${name}`);
-  await cloud.deploy(config, message, options.secretsFile);
-  if (variable(await cloud.live(name), "RELEASE") !== release) throw new Error(`${name} was deployed, but does not say that it runs release ${release}`);
-  terminal.say(`${name} runs release ${release}.`);
-  return "deployed";
+  const url = await cloud.deploy(config, message);
+  if (variable(await cloud.live(name), "RELEASE") !== release) throw new Problem("not_switched", `${name} was deployed, but does not say that it runs release ${release}`);
+  const settlesInSeconds = live ? 10 : 45;
+  terminal.say(`${name} runs release ${release}. It can take ${settlesInSeconds} seconds until it answers everywhere.`);
+
+  // Nothing is stored in it. A session that is awake keeps the old program for some minutes, and its scripts fail until then.
+  const old = live?.bindings.find((b) => b.name === "SCRIPT")?.["script_name"], ours = new RegExp(`^${name}-script(-[0-9a-f]{8})?$`);
+  let removed: string | undefined;
+  if (typeof old === "string" && old !== script && ours.test(old)) try {
+    if (await cloud.live(old)) { await cloud.remove(old); removed = old; terminal.say(`Deleted ${old}, which is not used any more.`); }
+  } catch (error) { terminal.say(`${old} is not used any more, but could not be deleted: ${error instanceof Error ? error.message : String(error)}`); }
+  return { status: "deployed", ...outcome, settlesInSeconds, ...(url ? { url } : {}), ...(removed ? { removed } : {}) };
 }

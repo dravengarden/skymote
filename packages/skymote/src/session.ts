@@ -16,7 +16,7 @@ import { Subscribers } from "./acp/subscribers.ts";
 import { messageOf, PROMPT_ENTRY, type Source, type State } from "./acp/updates.ts";
 import { checkPrice } from "./budget.ts";
 import type { Env } from "./env.ts";
-import { entriesOf, EventFeed, type Entry, type SessionEvent } from "./events.ts";
+import { entriesOf, type End, type Entry } from "./events.ts";
 import { metered, mostOf } from "./meter.ts";
 import { INSTRUCTIONS, ROLE, skillsSection } from "./prompt.ts";
 import { limitScript } from "./script-options.ts";
@@ -228,12 +228,14 @@ export class Session extends DurableObject<Env> {
     await Promise.all(this.#subscribers.names.map((name) => this.env.CONNECTION.getByName(name).deliver(this.#id(), updates).catch((error) => { console.error("tell", error); })));
   }
 
-  /** Newest entries before `before`, in reading order. */
-  async entries(before?: number): Promise<{ entries: Entry[]; busy: boolean; before?: number }> {
+  /** Newest entries before `before`, in reading order. `end` says why the last run ended. */
+  async entries(before?: number): Promise<{ entries: Entry[]; busy: boolean; end?: End; before?: number }> {
     await this.#open();
+    // Looked at first: what is there when nothing runs any more is complete. The end is noted after Pi has finished.
+    const busy = await this.harness.session().busy() || this.#following !== undefined, end = busy ? undefined : this.ctx.storage.kv.get<End>("lastEnd");
     const page = await this.harness.session().entries(before === undefined ? {} : { maxEntryId: (before - 1) as never }, 50);
     const records = [...page.items].reverse(), first = Number(records[0]?.id ?? 0);
-    return { entries: entriesOf(records), busy: await this.harness.session().busy(), ...(page.items.length === 50 && first > 1 ? { before: first } : {}) };
+    return { entries: entriesOf(records), busy, ...(end ? { end } : {}), ...(page.items.length === 50 && first > 1 ? { before: first } : {}) };
   }
 
   async abort() { await this.#open(); await this.harness.abort(); }
@@ -252,7 +254,6 @@ export class Session extends DurableObject<Env> {
     await step("last updates", () => this.#subscribers.settled());
     await step("clients", () => Promise.allSettled(clients.map((name) => this.env.CONNECTION.getByName(name).ended(this.#id()))));
     await step("sandboxes", async () => { const left = await this.sandboxes.destroyAll(); if (left.length) console.error("erase: sandboxes left to their machine", left.length); });
-    for (const socket of this.ctx.getWebSockets()) socket.close(1000, "deleted");
     await step("alarms", () => this.lifecycle.disableAlarms());
     await step("dispose", () => this.lifecycle.dispose());
     await this.ctx.storage.deleteAll();
@@ -261,16 +262,6 @@ export class Session extends DurableObject<Env> {
 
   /** An alarm that was already on its way arrives even after `deleteAll`. The SDK would then create its job table again. */
   async alarm(): Promise<void> { if (!this.#erasing) await this.lifecycle.alarm(); }
-
-  /** Event stream. The socket hibernates, so an idle client costs nothing. */
-  override async fetch(request: Request): Promise<Response> {
-    if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response("Expected a WebSocket", { status: 426 });
-    if (this.#erasing) return new Response("Deleted", { status: 404 });
-    const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
-    this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
-    this.ctx.acceptWebSocket(server);
-    return new Response(null, { status: 101, webSocket: client });
-  }
 
   /** The object has started. What an earlier one began is continued. */
   #started() {
@@ -314,7 +305,7 @@ export class Session extends DurableObject<Env> {
   #stoppedOnly() {
     const { version } = this.#state;
     this.#state = { version: version + 2, update: { state: "running" }, stopped: { version: version + 1, update: { state: "idle", stopReason: "cancelled" } } };
-    this.#changed(); this.#send({ type: "idle", reason: "aborted" });
+    this.#changed();
   }
   #changed() { this.#change.resolve(); this.#change = Promise.withResolvers<void>(); this.#subscribers.wake(); }
   async #run(newest?: number) {
@@ -327,7 +318,7 @@ export class Session extends DurableObject<Env> {
     this.#subscribers.restore(from);
     await this.#jobs.ensureTold(); // Pi's own job ends before this does
     let failure: RunFailure | undefined;
-    let reason: string | undefined, timer: ReturnType<typeof setTimeout> | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     let watch: Awaited<ReturnType<ReturnType<PiHarness["session"]>["watch"]>> | undefined;
     try {
       this.sandboxes.prepare(); // the model needs longer than the connection
@@ -335,29 +326,24 @@ export class Session extends DurableObject<Env> {
       timer = setTimeout(() => { this.#timeUp = true; void this.harness.abort().catch(() => {}); }, Math.max(0, allowance));
       watch = await this.harness.session().watch();
       const view = watch;
-      const see = (view: ConversationView) => { this.#view = view; this.#changed(); for (const event of feed.next(view)) this.#send(event); };
-      const feed = new EventFeed(newest ?? Number(view.value.entries.at(-1)?.id ?? 0));
+      const see = (view: ConversationView) => { this.#view = view; this.#changed(); };
       see(view.value);
       view.start(async (call) => { if (call.kind === "value") see(call.value); });
       do {
-        reason = undefined;
         for (let next; (next = (await this.harness.pending())[0]); ) {
           const result = await this.harness.wait(next.operationId);
-          if (result.status !== "done") reason ??= result.reason;
           // What waited was dropped with the stopped work, so whatever is there now came later.
-          if (result.status !== "done" && result.reason === "aborted" && !this.#timeUp && (await this.harness.pending()).length) { see(view.value); this.#stoppedOnly(); reason = undefined; }
+          if (result.status !== "done" && result.reason === "aborted" && !this.#timeUp && (await this.harness.pending()).length) { see(view.value); this.#stoppedOnly(); }
         }
         const live = await (await this.harness.pi()).snapshot(LiveDoc, ROOT_CONVERSATION_ID, BACKGROUND_CONTEXT);
         failure = live?.runFailure;
-        if (failure) reason ??= failure.reason;
-        if (this.#timeUp) reason = "active_time";
         see(view.value);
         const now = Date.now();
         await this.#directory().used(this.#id(), now - since, this.ctx.storage.sql.databaseSize);
         kv.put("activeSince", since = now);
         // In order with the prompts, so that none can come between the last look and the end.
       } while (!(await this.#inOrder(async () => {
-        if ((await this.harness.pending()).length === 0) return this.#end(reason, failure);
+        if ((await this.harness.pending()).length === 0) return this.#end(failure);
         if (failure?.reason === "aborted") this.#stoppedOnly();
         return false;
       })));
@@ -367,16 +353,14 @@ export class Session extends DurableObject<Env> {
       await watch?.stop();
     }
   }
-  #end(reason: string | undefined, failure: RunFailure | undefined): true {
-    const kv = this.ctx.storage.kv, update = { state: "idle", ...stopOf(failure, this.#timeUp, this.#view) } as StateUpdate;
-    kv.put("ended", update); kv.delete("activeSince");
+  #end(failure: RunFailure | undefined): true {
+    const kv = this.ctx.storage.kv, stop = stopOf(failure, this.#timeUp, this.#view), update = { state: "idle", ...stop } as StateUpdate;
+    kv.put("ended", update); kv.put("lastEnd", { reason: stop.stopReason, ..."error" in stop ? { message: stop.error.message } : {} } satisfies End); kv.delete("activeSince");
     this.#becomes(update);
     this.#timeUp = false; // from here on the directory refuses, until there is time again
-    this.#send({ type: "idle", ...(reason === undefined ? {} : { reason }) });
     return true;
   }
   async #newestEntry() { return Number((await this.harness.session().entries({}, 1)).items[0]?.id ?? 0); }
-  #send(event: SessionEvent) { const text = JSON.stringify(event); for (const socket of this.ctx.getWebSockets()) try { socket.send(text); } catch { /* it is closing */ } }
 
   async #registry() {
     const registry = createRegistry();

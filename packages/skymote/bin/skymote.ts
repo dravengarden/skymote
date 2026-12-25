@@ -81,7 +81,11 @@ async function sure(text: string) {
   if (answer === undefined) throw new Problem("confirmation_needed", text, { exit: EXIT.confirm, hint: "If this is wanted, use --yes" });
   if (!answer) throw new Problem("declined", "Nothing was changed");
 }
-async function stdin() { let text = ""; for await (const part of process.stdin.setEncoding("utf8")) text += part; return text.trim(); }
+async function stdin() {
+  if (json && process.stdin.isTTY) throw usage("Nothing comes from stdin", "Pipe it into this command");
+  let text = ""; for await (const part of process.stdin.setEncoding("utf8")) text += part;
+  return text.trim();
+}
 
 // The server.
 
@@ -104,14 +108,14 @@ function store(token: string, url: string) {
     writeFileSync(fresh, `${value}\n`, { mode: 0o600 }); chmodSync(fresh, 0o600); renameSync(fresh, file);
   }
 }
-async function api<T>(method: string, at: string, body?: unknown, as = { url: address(), token: setting("token") }): Promise<T> {
-  if (!as.token) throw new Problem("not_configured", "This machine has no token", { exit: EXIT.access, hint: "Where Wrangler is logged in: `skymote machines add <name> --save`; for others see `skymote help machines add`" });
+async function api<T>(method: string, at: string, body?: unknown, { url = address(), token = setting("token"), ms = 60_000 }: { url?: string; token?: string | undefined; ms?: number } = {}): Promise<T> {
+  if (!token) throw new Problem("not_configured", "This machine has no token", { exit: EXIT.access, hint: "Where Wrangler is logged in: `skymote machines add <name> --save`; for others see `skymote help machines add`" });
   let response;
-  try { response = await fetch(as.url + at, { method, redirect: "error", signal: AbortSignal.timeout(60_000), headers: { authorization: `Bearer ${as.token}` }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }); }
-  catch (error) { throw new Problem("unreachable", `${as.url} cannot be reached: ${(error as { cause?: Error }).cause?.message ?? (error as Error).message}`); }
-  const value = await response.json().catch(() => ({})) as T & { error?: string };
-  if (response.ok) return value;
-  const message = value.error ?? `HTTP ${response.status}`;
+  try { response = await fetch(url + at, { method, redirect: "error", signal: AbortSignal.timeout(Math.max(1, Math.min(60_000, ms))), headers: { authorization: `Bearer ${token}` }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }); }
+  catch (error) { throw new Problem("unreachable", `${url} cannot be reached: ${(error as { cause?: Error }).cause?.message ?? (error as Error).message}`); }
+  const value = await response.json().catch(() => undefined) as (T & { error?: string }) | undefined;
+  if (response.ok) { if (value !== null && typeof value === "object") return value; throw new Problem("bad_response", `${url} gave an answer that cannot be read. It is not known whether this was done`); }
+  const message = value?.error ?? `HTTP ${response.status}`;
   if (response.status === 401) throw new Problem("no_access", "This machine has no access. Its token is wrong, has ended or was revoked", { exit: EXIT.access, hint: "Add the machine again, see `skymote help machines add`" });
   throw new Problem(response.status === 404 ? "not_found" : response.status === 409 ? "refused" : response.status >= 500 ? "server_failed" : "bad_request", message);
 }
@@ -125,9 +129,9 @@ async function find(id: string): Promise<string> {
   return hits[0]!;
 }
 /** The newest page, and older ones until `enough`. */
-async function pages(id: string, enough: (entries: Entry[]) => boolean): Promise<Page> {
-  const page = await api<Page>("GET", `/sessions/${id}`);
-  for (let { before } = page; before !== undefined && !enough(page.entries); ) { const older = await api<Page>("GET", `/sessions/${id}?before=${before}`); page.entries.unshift(...older.entries); before = older.before; }
+async function pages(id: string, enough: (entries: Entry[]) => boolean, left = () => Infinity): Promise<Page> {
+  const get = (query = "") => api<Page>("GET", `/sessions/${id}${query}`, undefined, { ms: left() }), page = await get();
+  for (let { before } = page; before !== undefined && !enough(page.entries); ) { const older = await get(`?before=${before}`); page.entries.unshift(...older.entries); before = older.before; }
   return page;
 }
 
@@ -139,11 +143,11 @@ function print(entry: Entry) {
 }
 /** Print what comes after the entry `last` until nothing runs any more. Without `last` this is what comes after the last prompt. */
 async function follow(id: string, last?: number) {
-  const seconds = values.timeout === undefined ? Infinity : Number(values.timeout), started = Date.now(), all: Entry[] = [];
+  const end = values.timeout === undefined ? Infinity : Date.now() + Number(values.timeout) * 1000, left = () => end - Date.now(), all: Entry[] = [];
   for (let failures = 0, pause = 500; ; pause = Math.min(2000, pause * 1.5)) {
     let page: Page | undefined;
-    try { page = await pages(id, (entries) => entries.some((e) => last === undefined ? e.role === "user" : e.id <= last)); failures = 0; } catch (error) {
-      if (!(error instanceof Problem) || !["unreachable", "server_failed"].includes(error.code) || ++failures === 10) throw error;
+    try { page = await pages(id, (entries) => entries.some((e) => last === undefined ? e.role === "user" : e.id <= last), left); failures = 0; } catch (error) {
+      if (!(error instanceof Problem) || !["unreachable", "server_failed", "bad_response"].includes(error.code) || (left() > 0 && ++failures === 10)) throw error;
     }
     if (page) {
       last ??= page.entries.findLast((e) => e.role === "user")?.id ?? 0;
@@ -156,8 +160,8 @@ async function follow(id: string, last?: number) {
         throw new Problem("no_answer", why, { data: result });
       }
     }
-    if (Date.now() - started >= seconds * 1000) throw new Problem("still_working", `Session ${short(id)} is still working`, { exit: EXIT.working, hint: `skymote wait ${short(id)}`, data: { session: id } });
-    await new Promise((r) => setTimeout(r, Math.min(pause, Math.max(0, started + seconds * 1000 - Date.now()))));
+    if (left() <= 0) throw new Problem("still_working", `Session ${short(id)} is still working`, { exit: EXIT.working, hint: `skymote wait ${short(id)}`, data: { session: id } });
+    await new Promise((r) => setTimeout(r, Math.min(pause, Math.max(0, left()))));
   }
 }
 

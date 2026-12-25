@@ -19,7 +19,7 @@ export interface Cloud {
   hasBucket(bucket: string): Promise<boolean>;
   createBucket(bucket: string): Promise<void>;
   get(bucket: string, key: string): Promise<string | undefined>;
-  put(bucket: string, key: string, file: string): Promise<void>;
+  put(bucket: string, key: string, data: Uint8Array): Promise<void>;
   /** The digest of what would be uploaded. */
   build(config: WorkerConfig): Promise<string>;
   /** Returns the address, if it has one. */
@@ -60,7 +60,9 @@ export class Wrangler implements Cloud, Secrets {
   async hasBucket(bucket: string) { return (await this.#unless(/\[code: 10006\]/, ["r2", "bucket", "info", bucket, "--json"])) !== undefined; }
   async createBucket(bucket: string) { await this.#run(["r2", "bucket", "create", bucket]); }
   get(bucket: string, key: string) { return this.#unless(/The specified key does not exist/, ["r2", "object", "get", `${bucket}/${key}`, "--pipe", "--remote"]); }
-  async put(bucket: string, key: string, file: string) { await this.#run(["r2", "object", "put", `${bucket}/${key}`, "--file", file, "--remote"]); }
+  async put(bucket: string, key: string, data: Uint8Array) {
+    await this.#within(async (directory) => { const file = path.join(directory, "data"); writeFileSync(file, data); await this.#run(["r2", "object", "put", `${bucket}/${key}`, "--file", file, "--remote"]); });
+  }
 
   build(config: WorkerConfig) {
     return this.#with(config, async (file, directory) => {
@@ -81,9 +83,12 @@ export class Wrangler implements Cloud, Secrets {
   async putSecret(worker: string, name: string, value: string) { await this.#run(["secret", "put", name, "--name", worker], value); }
   async removeSecret(worker: string, name: string) { await this.#run(["secret", "delete", name, "--name", worker]); }
 
-  async #with<T>(config: WorkerConfig, work: (file: string, directory: string) => Promise<T>): Promise<T> {
-    const directory = mkdtempSync(path.join(process.env["TMPDIR"] ?? tmpdir(), "skymote-apply-")), file = path.join(directory, "wrangler.json");
-    try { writeFileSync(file, JSON.stringify(config)); return await work(file, directory); } finally { rmSync(directory, { recursive: true, force: true }); }
+  #with<T>(config: WorkerConfig, work: (file: string, directory: string) => Promise<T>): Promise<T> {
+    return this.#within((directory) => { const file = path.join(directory, "wrangler.json"); writeFileSync(file, JSON.stringify(config)); return work(file, directory); });
+  }
+  async #within<T>(work: (directory: string) => Promise<T>): Promise<T> {
+    const directory = mkdtempSync(path.join(process.env["TMPDIR"] ?? tmpdir(), "skymote-apply-"));
+    try { return await work(directory); } finally { rmSync(directory, { recursive: true, force: true }); }
   }
   /** The output, or nothing if it failed because of what is `absent`. */
   async #unless(absent: RegExp, args: string[]): Promise<string | undefined> {

@@ -15,8 +15,8 @@ export interface Settings {
   readonly sandbox?: { readonly vpcService: string; readonly audience: string };
   readonly access: { /** How long the token of a machine lasts. */ readonly tokenDays: number; readonly users: readonly { readonly name: string }[] };
 }
-/** What a skill's files are, by their path below `skills/`. */
-export type Files = ReadonlyMap<string, { readonly file: string; readonly sha256: string }>;
+/** The files of the skills by their path below `skills/`. They are read once, so that what is uploaded is what was shown. */
+export type Files = ReadonlyMap<string, { readonly data: Uint8Array; readonly sha256: string }>;
 export interface Directory { readonly settings: Settings; readonly instructions: string; readonly skills: Files }
 
 /** As much as `sandbox_install_skill` takes. */
@@ -80,21 +80,21 @@ function walk(root: string, below = ""): string[] {
   });
 }
 function readSkills(root: string): Files {
-  const files = new Map<string, { file: string; sha256: string }>();
+  const files = new Map<string, { data: Buffer; sha256: string }>();
   if (!existsSync(root)) return files;
   if (!lstatSync(root).isDirectory()) throw new Error("skills is not a directory");
   const size = new Map<string, { files: number; bytes: number }>();
   for (const at of walk(root)) {
     const [skill, ...rest] = at.split("/") as [string, ...string[]];
     if (!rest.length) throw new Error(`skills/${at} belongs to no skill. A skill is a directory with a SKILL.md`);
-    const file = path.join(root, at), data = readFileSync(file), so = size.get(skill) ?? { files: 0, bytes: 0 };
+    const data = readFileSync(path.join(root, at)), so = size.get(skill) ?? { files: 0, bytes: 0 };
     size.set(skill, { files: so.files + 1, bytes: so.bytes + data.length });
-    files.set(at, { file, sha256: sha256(data) });
+    files.set(at, { data, sha256: sha256(data) });
   }
   for (const [skill, { files: count, bytes }] of size) {
     if (!files.has(`${skill}/SKILL.md`)) throw new Error(`skills/${skill} has no SKILL.md`);
     if (count > MAX_SKILL_FILES || bytes > MAX_SKILL_BYTES) throw new Error(`skills/${skill} has more than ${MAX_SKILL_FILES} files or 2 MiB`);
-    const head = /^---\r?\n([\s\S]*?)\r?\n---/.exec(readFileSync(path.join(root, skill, "SKILL.md"), "utf8"))?.[1] ?? "";
+    const head = /^---\r?\n([\s\S]*?)\r?\n---/.exec(files.get(`${skill}/SKILL.md`)!.data.toString("utf8"))?.[1] ?? "";
     if (/^name:\s*["']?([^"'\r\n]*?)["']?\s*$/m.exec(head)?.[1] !== skill || !/^description:\s*\S/m.test(head)) throw new Error(`skills/${skill}/SKILL.md must begin with \`name: ${skill}\` and a \`description\` between two lines \`---\``);
   }
   return files;

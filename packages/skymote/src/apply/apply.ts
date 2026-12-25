@@ -1,5 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import type { Cloud, Live, WorkerConfig } from "./cloud.ts";
 import { EXIT, Problem } from "../problem.ts";
@@ -14,7 +13,7 @@ export interface Terminal { say(text: string): void; /** `undefined` if nobody c
 export interface Change { readonly what: string; readonly access: boolean; readonly from?: unknown; readonly to?: unknown }
 export interface Outcome {
   readonly status: "nothing" | "shown" | "declined" | "deployed";
-  readonly name: string; readonly release: string; readonly previous: string | null;
+  readonly name: string; /** The login of Wrangler, and with it the account. */ readonly profile: string | null; readonly release: string; readonly previous: string | null;
   /** Names exactly these changes of exactly this live version. */
   readonly plan: string; readonly changes: readonly Change[];
   readonly url?: string; readonly removed?: string;
@@ -109,10 +108,13 @@ export async function apply(at: string, root: string, connect: (directory: Direc
   // The instructions are compared apart, so the program is built without them here.
   const [live, built, builtScript] = await Promise.all([cloud.live(name), cloud.build({ ...configs.main, define: { SKYMOTE_INSTRUCTIONS: '""' } }), cloud.build(configs.script)]);
   if (live) checkMigrations(configs.main, live);
+  // The configuration belongs to the program: other limits are another version. What a directory sets is compared by itself.
+  const versionOf = ({ main: _, name: _n, vars: _v, define: _d, ...config }: WorkerConfig, code: string) => sha256(canonical({ code, config }));
+  const program = versionOf(configs.main, built), programScript = versionOf(configs.script, builtScript);
   // A script cannot go on in another version of its Worker, so another version is another Worker.
-  const script = `${name}-script-${builtScript.slice(0, 8)}`;
+  const script = `${name}-script-${programScript.slice(0, 8)}`;
   const { cloudflare: _, ...kept } = settings;
-  const manifest: Manifest = { version: 1, settings: kept, instructions: sha256(directory.instructions), skills: Object.fromEntries([...skills].map(([key, file]) => [key, file.sha256])), worker: built, script };
+  const manifest: Manifest = { version: 1, settings: kept, instructions: sha256(directory.instructions), skills: Object.fromEntries([...skills].map(([key, file]) => [key, file.sha256])), worker: program, script };
   const release = sha256(canonical(manifest)).slice(0, 32), config = complete(configs.main, script, release);
 
   const owner = variable(live, "OWNER");
@@ -127,13 +129,14 @@ export async function apply(at: string, root: string, connect: (directory: Direc
     ...compare(live ? runtimeOf(live.runtime) : new Map(), runtimeOf(configs.main)),
     ...compare(new Map(Object.entries(before?.skills ?? {})), new Map(Object.entries(manifest.skills)), { prefix: "skills/", values: false }),
     ...(before?.instructions === manifest.instructions ? [] : before || directory.instructions ? [{ what: "instructions.md", access: false, from: true, to: true }] : []),
-    ...(before?.worker === built ? [] : [{ what: live && !before ? "the program (what is deployed is not known)" : "the program", access: false, ...(live ? { from: true } : {}), to: true }]),
+    ...(before?.worker === program ? [] : [{ what: live && !before ? "the program (what is deployed is not known)" : "the program", access: false, ...(live ? { from: true } : {}), to: true }]),
   ];
-  const plan = sha256(canonical({ live: live?.id ?? null, release, changes })).slice(0, 12), outcome = { name, release, previous: running ?? null, plan, changes };
+  const plan = sha256(canonical({ profile: settings.cloudflare.profile ?? null, live: live?.id ?? null, release, changes })).slice(0, 12), outcome = { name, profile: settings.cloudflare.profile ?? null, release, previous: running ?? null, plan, changes };
   if (live && running === release && changes.length === 0) { terminal.say(`${name} is up to date (release ${release}).`); return { status: "nothing", ...outcome }; }
 
   const access = changes.filter((c) => c.access), others = changes.filter((c) => !c.access), lines = (list: Change[]) => list.map(line).join("\n");
   terminal.say(live ? `Changes of ${name}, from ${running === undefined ? "a version without a release" : `release ${running}`} to ${release}:` : `${name} will be created, with release ${release}:`);
+  terminal.say(`With the login ${outcome.profile ?? "of Wrangler"}.`);
   if (access.length) terminal.say(`\nWho has access:\n${lines(access)}`);
   terminal.say(`\n${access.length ? "Everything else" : "Access stays as it is. Everything else"}:\n${others.length ? lines(others) : "  no difference"}\n`);
   if (options.dryRun) { terminal.say(`To deploy exactly this: skymote apply ${at} --plan ${plan}${access.length ? " --allow-access-change" : ""}`); return { status: "shown", ...outcome }; }
@@ -151,10 +154,9 @@ export async function apply(at: string, root: string, connect: (directory: Direc
   if (await cloud.get(bucket, manifestOf(release)) === undefined) {
     const waiting = [...skills];
     terminal.say(`Uploading ${waiting.length} files of skills`);
-    await Promise.all(Array.from({ length: UPLOADS }, async () => { for (let next; (next = waiting.shift()); ) await cloud.put(bucket, `releases/${release}/skills/${next[0]}`, next[1].file); }));
-    const temporary = mkdtempSync(path.join(process.env["TMPDIR"] ?? tmpdir(), "skymote-apply-")), file = path.join(temporary, "manifest.json");
+    await Promise.all(Array.from({ length: UPLOADS }, async () => { for (let next; (next = waiting.shift()); ) await cloud.put(bucket, `releases/${release}/skills/${next[0]}`, next[1].data); }));
     // Last, because it says that the release is complete.
-    try { writeFileSync(file, canonical(manifest)); await cloud.put(bucket, manifestOf(release), file); } finally { rmSync(temporary, { recursive: true, force: true }); }
+    await cloud.put(bucket, manifestOf(release), Buffer.from(canonical(manifest)));
   }
   const message = `skymote apply: release ${release}`;
   if (!await cloud.live(script)) { terminal.say(`Deploying ${script}`); await cloud.deploy({ ...configs.script, name: script }, message); }
@@ -166,10 +168,11 @@ export async function apply(at: string, root: string, connect: (directory: Direc
   terminal.say(`${name} runs release ${release}. It can take ${settlesInSeconds} seconds until it answers everywhere.`);
 
   // Nothing is stored in it. A session that is awake keeps the old program for some minutes, and its scripts fail until then.
-  const old = live?.bindings.find((b) => b.name === "SCRIPT")?.["script_name"], ours = new RegExp(`^${name}-script(-[0-9a-f]{8})?$`);
+  const scriptOf = (version: Live | undefined) => version?.bindings.find((b) => b.name === "SCRIPT")?.["script_name"], old = scriptOf(live), ours = new RegExp(`^${name}-script(-[0-9a-f]{8})?$`);
   let removed: string | undefined;
   if (typeof old === "string" && old !== script && ours.test(old)) try {
-    if (await cloud.live(old)) { await cloud.remove(old); removed = old; terminal.say(`Deleted ${old}, which is not used any more.`); }
+    // Somebody may have gone back to it meanwhile.
+    if (scriptOf(await cloud.live(name)) !== old && await cloud.live(old)) { await cloud.remove(old); removed = old; terminal.say(`Deleted ${old}, which is not used any more.`); }
   } catch (error) { terminal.say(`${old} is not used any more, but could not be deleted: ${error instanceof Error ? error.message : String(error)}`); }
   return { status: "deployed", ...outcome, settlesInSeconds, ...(url ? { url } : {}), ...(removed ? { removed } : {}) };
 }

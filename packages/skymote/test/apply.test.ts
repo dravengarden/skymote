@@ -1,4 +1,4 @@
-import assert from "node:assert/strict"; import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"; import { tmpdir } from "node:os"; import path from "node:path"; import { after, test } from "node:test";
+import assert from "node:assert/strict"; import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"; import { tmpdir } from "node:os"; import path from "node:path"; import { after, test } from "node:test";
 import { apply, type Options } from "../src/apply/apply.ts"; import type { Cloud, Live, WorkerConfig } from "../src/apply/cloud.ts"; import { canonical, parseJsonc, readDirectory, sha256 } from "../src/apply/directory.ts";
 
 const root = path.resolve(import.meta.dirname, "../../.."), base = mkdtempSync(path.join(process.env["TMPDIR"] ?? tmpdir(), "skymote-apply-test-"));
@@ -22,7 +22,7 @@ class Fake implements Cloud {
   async hasBucket(bucket: string) { return this.buckets.has(bucket); }
   async createBucket(bucket: string) { this.#change(`create ${bucket}`); this.buckets.set(bucket, new Map()); }
   async get(bucket: string, key: string) { return this.buckets.get(bucket)!.get(key); }
-  async put(bucket: string, key: string, file: string) { this.#change(`put ${key.replace(/[0-9a-f]{32}/, "R")}`); this.buckets.get(bucket)!.set(key, readFileSync(file, "utf8")); }
+  async put(bucket: string, key: string, data: Uint8Array) { this.#change(`put ${key.replace(/[0-9a-f]{32}/, "R")}`); this.buckets.get(bucket)!.set(key, Buffer.from(data).toString()); }
   async build(config: WorkerConfig) { return sha256(config.name === "sky" ? this.source + JSON.stringify(config["define"]) : this.script); }
   async deploy(config: WorkerConfig, _message: string) {
     this.#change(`deploy ${config.name}`);
@@ -34,6 +34,7 @@ class Fake implements Cloud {
     return `https://${config.name}.example.workers.dev`;
   }
   async remove(worker: string) { this.#change(`remove ${worker}`); assert.ok(this.workers.delete(worker)); }
+  get script_() { return this.workers.get("sky")!.live.bindings.find((b) => b.name === "SCRIPT")!["script_name"] as string; }
   get release() { return this.workers.get("sky")!.live.bindings.find((b) => b.name === "RELEASE")!["text"] as string; }
 }
 const all: Options = { yes: true, allowAccessChange: true };
@@ -64,7 +65,7 @@ test("from nothing: everything is created in order, and a second time there is n
   const cloud = new Fake(), at = directory({ "skills/a/SKILL.md": skill("a") });
   await assert.rejects(run(at, cloud), { code: "confirmation_needed", exit: 3, hint: /--allow-access-change/ }); assert.deepEqual(cloud.log, []);
   const { said, url } = await run(at, cloud, all);
-  assert.deepEqual(cloud.log, ["create sky-skills", "put releases/R/skills/a/SKILL.md", "put releases/R/manifest.json", `deploy sky-script-${sha256("one").slice(0, 8)}`, "deploy sky"]);
+  assert.deepEqual(cloud.log, ["create sky-skills", "put releases/R/skills/a/SKILL.md", "put releases/R/manifest.json", `deploy ${cloud.script_}`, "deploy sky"]);
   assert.match(said, /Who has access:\n  \+ OWNER: ann\n  \+ TOKEN_DAYS: 90\n\n/); assert.equal(url, "https://sky.example.workers.dev");
   assert.equal((await run(at, cloud.restart())).result, "nothing"); assert.deepEqual(cloud.log, []);
 });
@@ -121,8 +122,20 @@ test("a plan is deployed only as it was shown", async () => {
   await assert.rejects(run(access, cloud, { plan: shown.plan }), { code: "confirmation_needed" }, "a plan alone does not change access"); await run(access, cloud, { plan: shown.plan, allowAccessChange: true });
 });
 test("the script Worker that is replaced is deleted, and never another one", async () => {
-  const at = directory(), cloud = await created(at); cloud.script = "two"; const { removed } = await run(at, cloud);
-  assert.equal(removed, `sky-script-${sha256("one").slice(0, 8)}`); assert.ok(!cloud.workers.has(removed!)); assert.equal(cloud.workers.size, 2);
+  const at = directory(), cloud = await created(at), first = cloud.script_; cloud.script = "two"; const { removed } = await run(at, cloud);
+  assert.equal(removed, first); assert.ok(!cloud.workers.has(removed!)); assert.equal(cloud.workers.size, 2);
   const sky = cloud.workers.get("sky")!; cloud.workers.set("other-script", sky); sky.live = { ...sky.live, bindings: sky.live.bindings.map((b) => (b.name === "SCRIPT" ? { ...b, script_name: "other-script" } : b)) };
   await run(at, cloud); assert.ok(cloud.workers.has("other-script"));
+});
+test("a plan names the account, and going back meanwhile keeps the script Worker", async () => {
+  const at = directory(), elsewhere = directory({}, { cloudflare: { profile: "other" } }), here = await run(at, new Fake(), { dryRun: true }), there = await run(elsewhere, new Fake(), { dryRun: true });
+  assert.equal(here.release, there.release); assert.notEqual(here.plan, there.plan); assert.equal(there.profile, "other");
+  const cloud = await created(at), before = cloud.workers.get("sky")!, first = cloud.script_, live = cloud.live.bind(cloud); cloud.script = "two";
+  let switched = 0; cloud.live = async (worker) => { if (worker === "sky" && cloud.log.includes("deploy sky") && ++switched === 2) cloud.workers.set("sky", before); return live(worker); };
+  assert.equal((await run(at, cloud)).removed, undefined); assert.ok(cloud.workers.has(first));
+});
+test("what is uploaded is what was read", async () => {
+  const at = directory({ "skills/a/SKILL.md": skill("a", "as shown") }), cloud = new Fake(), create = cloud.createBucket.bind(cloud);
+  cloud.createBucket = async (bucket) => { writeFileSync(path.join(at, "skills/a/SKILL.md"), skill("a", "changed")); return create(bucket); };
+  await run(at, cloud, all); assert.match(cloud.buckets.get("sky-skills")!.get(`releases/${cloud.release}/skills/a/SKILL.md`)!, /as shown/);
 });

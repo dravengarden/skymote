@@ -1,5 +1,6 @@
 import type { ContentBlock, SessionUpdate, StateUpdate } from "@agentclientprotocol/sdk/experimental/v2";
 import type { ConversationView, EntryRecord } from "@earendil-works/pi-durable";
+import { BUILT_INS } from "../connections/definitions.ts";
 
 /** The entry of a prompt that has more than text. Its data keeps the blocks as they came, because the model gets only text. */
 export const PROMPT_ENTRY = "skymote.prompt";
@@ -85,8 +86,10 @@ type Live = {
 
 function stepsOf(live: Live): string {
   return (live.nestedTools ?? []).map((s) => {
+    const builtIn = BUILT_INS.has(s.name);
+    const end = s.summary ? s.summary.isError ? ` — failed${builtIn && s.summary.error ? `: ${s.summary.error.split("\n")[0]}` : ""}` : ` — ${((s.summary.durationMs ?? 0) / 1000).toFixed(1)} s` : " …";
+    if (!builtIn) return `- ${s.name}${end}`;
     const about = s.arguments["command"] ?? s.arguments["path"] ?? s.arguments["name"] ?? s.arguments["id"] ?? "";
-    const end = s.summary ? s.summary.isError ? ` — failed${s.summary.error ? `: ${s.summary.error.split("\n")[0]}` : ""}` : ` — ${((s.summary.durationMs ?? 0) / 1000).toFixed(1)} s` : " …";
     return `- ${s.name} \`${String(about).split("\n")[0]!.replaceAll("`", "'").slice(0, 200)}\`${end}`;
   }).join("\n");
 }

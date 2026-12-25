@@ -463,3 +463,75 @@ test("boundary: a failed read is not retried and the next read uses a working st
   respond(c, await next(calls), good);
   assert.match(await result, /42/);
 });
+
+for (const [scenario, sid] of [["markDeleting", "marked"], ["DELETE /host/session", "markAll"], ["failed lookup", "lookupError"]] as const) {
+  test("liveness: no new read after " + scenario, async () => {
+    const { c, calls } = await provider(sid), id = await create(c);
+    // Hold the first read until the directory has changed. An old offer is still in storage.
+    const result = run(c, id, "await tools.books__find({}); " + find);
+    const first = await next(calls);
+    if (scenario === "failed lookup") await raw("hostDirectory/" + sid + "/failLookup");
+    else {
+      await raw("hosted/" + sid + "/" + id + "/failAt", "erase");
+      if (scenario === "markDeleting") await raw("hostDirectory/" + sid + "/delete", id);
+      else assert.equal((await api("DELETE", "/host/session", undefined, await token(sid))).status, 200);
+      assert.equal(await raw("hostDirectory/" + sid + "/get", id), null);
+    }
+    assert.equal(await stored(sid, id, "offeredClient"), decodeURIComponent(c.name));
+    const request = c.request!;
+    c.request = m => { const handled = request(m); if (handled) respond(c, m, good); return handled; };
+    respond(c, first, good);
+    const text = await result;
+    assert.equal(calls.length, 1);
+    assert.match(text, /unreachable/);
+  });
+}
+
+for (const erased of [false, true]) test("liveness: discovery cannot reopen a " + (erased ? "fully erased" : "marked") + " session", async () => {
+  const sid = erased ? "goneAfterBoot" : "pendingErase", owner = await provider(sid), id = await owner.c.new(), p = await provider(sid);
+  p.list = false;
+  const opening = p.c.begin("session/resume", { ...place, sessionId: id });
+  await next(p.lists, 1);
+  if (!erased) await raw("hosted/" + sid + "/" + id + "/failAt", "erase");
+  assert.ok((await owner.c.ask("session/delete", { sessionId: id })).result);
+  if (erased) {
+    const boot = await stored(sid, id, "boot");
+    await stored(sid, id, "restart");
+    await until("new object", async () => (await stored(sid, id, "boot")) !== boot);
+  }
+  for (const m of p.lists) respond(p.c, m, { tools: [] });
+  const reply = await p.c.reply(opening);
+  if (erased) assert.deepEqual(await stored(sid, id, "stored"), { tables: [], alarm: null });
+  assert.equal(reply.error?.code, -32002);
+  assert.equal(await stored(sid, id, "hasOffer"), false);
+  assert.ok(!(await stored(sid, id, "subscribers")).includes(decodeURIComponent(p.c.name)));
+});
+
+test("liveness: deletion during initial delivery rolls back the subscription", async () => {
+  const sid = "duringAdd", owner = await provider(sid), id = await owner.c.new(), p = await provider(sid);
+  const connection = "connection/" + p.c.name, client = decodeURIComponent(p.c.name);
+  await raw(connection + "/holdDelivery");
+  const opening = p.c.begin("session/resume", { ...place, sessionId: id });
+  try {
+    await until("subscriber added", async () => (await stored(sid, id, "subscribers")).includes(client), 3000);
+    await raw("hosted/" + sid + "/" + id + "/failAt", "erase");
+    await raw("hostDirectory/" + sid + "/delete", id);
+  } finally { await raw(connection + "/releaseDelivery"); }
+  assert.equal((await p.c.reply(opening)).error?.code, -32002);
+  assert.ok(!(await stored(sid, id, "subscribers")).includes(client));
+  assert.equal(await stored(sid, id, "hasOffer"), false);
+});
+
+test("liveness: progress keeps built-in details and omits host arguments", async () => {
+  const { c, calls } = await provider("progress"), id = await create(c);
+  const result = run(c, id, 'await tools.sandbox_create({id:"box"}); await tools.sandbox_exec({id:"box",command:"echo hi"}); return await tools.books__find({command:["private","argument"].join("-")})');
+  const m = await next(calls);
+  respond(c, m, good);
+  await result;
+  const steps = c.updates(id).flatMap(u => u.content?.[1]?.content?.text ?? []);
+  assert.equal(m.params.params.arguments.command, "private-argument");
+  const progress = steps.find(text => text.includes("books__find"));
+  assert.ok(progress);
+  assert.ok(progress.includes("- sandbox_exec `echo hi`"));
+  assert.ok(!progress.includes("private-argument"));
+});

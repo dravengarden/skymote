@@ -48,8 +48,15 @@ export class Subscribers {
 
   remove(client: string) {
     this.#line.unavailable?.(client);
+    this.discard(client);
+  }
+
+  /** Roll back an unfinished subscription without changing the session's provider. */
+  discard(client: string) {
     this.#live.delete(client);
-    const rest = this.names.filter((n) => n !== client);
+    const names = this.names;
+    if (!names.includes(client)) return;
+    const rest = names.filter((n) => n !== client);
     if (rest.length) this.#store.put(KEY, rest); else this.#store.delete(KEY);
   }
 

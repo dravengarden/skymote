@@ -59,6 +59,7 @@ export class Session extends RealSession {
   #fail = "";
   failAt(point: string) { this.#fail = point; }
   override async insert(...args: Parameters<RealSession["insert"]>) { if (this.#fail === "insert") throw new Error("insert fails"); if (this.#fail === "late") { await new Promise((r) => setTimeout(r, 2500)); return { refused: "refused late" }; } return super.insert(...args); }
+  hasOffer() { return this.ctx.storage.kv.get("offered") !== undefined; }
   offeredClient() { return this.ctx.storage.kv.get<{ client: string }>("offered")?.client ?? ""; }
   protected override withdrawProvider(client?: string) {
     if (this.#fail === "withdraw") { this.#fail = ""; throw new Error("PRIVATE_WITHDRAW_MARK"); }
@@ -102,6 +103,12 @@ export class Session extends RealSession {
 }
 
 export class Directory extends RealDirectory {
+  #failLookup = false;
+  failLookup() { this.#failLookup = true; }
+  override get(id: string) {
+    if (this.#failLookup) { this.#failLookup = false; throw new Error("lookup failed once"); }
+    return super.get(id);
+  }
   holdLookup() { return this.ctx.blockConcurrencyWhile(() => new Promise<void>(resolve => setTimeout(resolve, 1000))); }
   #crash = "";
   crashAt(point: string, session: string) { this.#crash = point; if (point === "sandboxes") crashOnDestroy = `${this.ctx.id.name}/${session}`; }
@@ -152,7 +159,16 @@ export class Connection extends RealConnection {
   miss() { this.#miss = true; }
   static #broken = false;
   break(broken: boolean) { Connection.#broken = broken; }
-  override async deliver(...args: Parameters<RealConnection["deliver"]>) { if (this.#miss) return false; if (Connection.#broken) throw new Error("delivery fails"); return super.deliver(...args); }
+  #hold?: PromiseWithResolvers<void>;
+  holdDelivery() { this.#hold = Promise.withResolvers<void>(); }
+  releaseDelivery() { this.#hold?.resolve(); this.#hold = undefined; }
+  override async deliver(...args: Parameters<RealConnection["deliver"]>) {
+    if (this.#miss) return false;
+    if (Connection.#broken) throw new Error("delivery fails");
+    const held = this.#hold;
+    if (held) await withDeadline(5000, undefined, "test delivery", () => held.promise);
+    return super.deliver(...args);
+  }
   override fetch(request: Request) { connection = this.ctx.id.name!; return super.fetch(request); }
   /** What a delivery to a client that left finds. */
   async stored() { return (await this.ctx.storage.list()).size; }
@@ -179,6 +195,7 @@ export default {
     if (target === "enroll") return worker.fetch(new Request(new URL("/enroll", url), { method: "POST", headers: request.headers }), { ...env, ...await request.json() as object });
     const args = await request.json() as unknown[];
     if (target === "skill") { for (const [path, text] of Object.entries(args[0] as Record<string, string>)) await env.SKILLS.put(`releases/${env.RELEASE}/skills/${name}/${path}`, text); return Response.json(null); }
+    if (target === "hostDirectory") return Response.json(await (env.DIRECTORY.getByName(`matrix~draven~${name}`) as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>)[method!]!(...args) ?? null);
     if (target === "hosted") return Response.json(await (env.SESSION.getByName(`matrix~draven~${name}/${method}`) as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>)[act]!(...args) ?? null);
     if (target === "connection" && method === "name") return Response.json(connection);
     const stub = (target === "connection" ? env.CONNECTION.getByName(decodeURIComponent(name!)) : target === "access" ? env.ACCESS.getByName("access") : target === "treasury" ? env.TREASURY.getByName("treasury") : target === "directory" ? env.DIRECTORY.getByName(env.OWNER) : env.SESSION.getByName(`${env.OWNER}/${name}`)) as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;

@@ -21,6 +21,8 @@ export function settings(value: unknown, hosts: string[]): HostTools {
   return value;
 }
 
+export const BUILT_INS: ReadonlySet<string> = new Set(["codemode", "activate_skill", "read_skill_resource", "sandbox_create", "sandbox_exec", "sandbox_read", "sandbox_write", "sandbox_install_skill", "sandbox_list", "sandbox_destroy"]);
+
 export function check(servers: Server[]) {
   const used = new Set<string>();
   function add(name: string) {
@@ -29,7 +31,7 @@ export function check(servers: Server[]) {
       used.add(key);
     }
   }
-  for (const name of ["codemode", "activate_skill", "read_skill_resource", "sandbox_create", "sandbox_exec", "sandbox_read", "sandbox_write", "sandbox_install_skill", "sandbox_list", "sandbox_destroy"]) add(name);
+  for (const name of BUILT_INS) add(name);
   if (bytes(servers) > MAX_ANSWER) throw new Error("Too many definitions");
   for (const server of servers) {
     if (!Array.isArray(server.tools) || server.tools.length > 64) throw new Error("Invalid tool list");

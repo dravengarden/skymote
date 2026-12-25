@@ -206,20 +206,35 @@ export class Session extends DurableObject<Env> {
     return result;
   }
 
-  // Calls from an ACP connection. It checked that the session exists before it subscribed.
+  // Calls from an ACP connection.
+
+  /** A deletion mark takes effect even when erase has to wait for a retry. */
+  async #listed() {
+    try { return (await this.#directory().get(this.#id())) !== null; }
+    catch { return false; }
+  }
 
   /** Tell this client everything from now on, after the history behind the entry `after` if it wants that. `false` if it is gone. */
   async subscribe(client: string, after?: number, servers: Server[] = []): Promise<boolean> {
-    if (this.#erasing) return false;
+    // Discovery may have outlived the object. Opening it would recreate Pi's tables and the expiry alarm.
+    if (!await this.#listed() || this.#erasing) return false;
     await this.#open();
+    if (this.#erasing) return false;
     await this.#jobs.ensureExpiry(DIRECTORY_LIMITS.unusedMs);
     if (isHosted(this.#user())) await this.#refresh().catch((error) => console.error("figures", error));
-    const added = await this.#subscribers.add(client, after === undefined ? await this.#newestEntry() : await this.#before(after), after !== undefined);
-    if (added && (servers.length || this.ctx.storage.kv.get("offered"))) {
+    if (this.#erasing) return false;
+    const last = after === undefined ? await this.#newestEntry() : await this.#before(after);
+    if (this.#erasing || !await this.#subscribers.add(client, last, after !== undefined)) return false;
+    if (!await this.#listed() || this.#erasing) {
+      this.#subscribers.discard(client);
+      return false;
+    }
+    if (!this.#subscribers.names.includes(client)) return false; // It may have left during the lookup.
+    if (servers.length || this.ctx.storage.kv.get("offered")) {
       this.#calls?.stop();
       this.ctx.storage.kv.put("offered", { client, servers } satisfies Offer);
     }
-    return added;
+    return true;
   }
   /** The last place at or before an entry where no call was open: right before a prompt. What is repeated from there replaces itself. */
   async #before(entry: number): Promise<number> {
@@ -456,11 +471,13 @@ export class Session extends DurableObject<Env> {
   #install(servers: Server[]) {
     if (!servers.length && !this.#calls) return;
     this.#calls ??= new Calls(this.ctx.storage, async (server, tool, args, signal) => {
+      // Read the current offer after the lookup. A stop or a takeover may have happened while it ran.
+      if (!await this.#listed() || signal.aborted || this.#erasing) return { code: "unreachable" };
       const offer = this.ctx.storage.kv.get<Offer>("offered");
       const current = offer?.servers.find(s => s.name === server.name);
       const offered = current?.tools.find(t => t.name === tool.name);
       if (!offer || !current || !equal(offered, tool)) return { code: "incompatible" };
-      if (this.#erasing || !offer.client) return { code: "unreachable" };
+      if (!offer.client) return { code: "unreachable" };
       // E-order keeps read and stop ordered on one stub. Discard it after each read, including exceptions.
       // https://developers.cloudflare.com/durable-objects/api/stub/#description
       const id = crypto.randomUUID(), connection = this.env.CONNECTION.getByName(offer.client);

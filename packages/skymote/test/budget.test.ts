@@ -64,3 +64,9 @@ test("the allowance of a host's session: the highest rev counts, nothing is adde
   s.allow(b, 2, 1e9); assert.equal((s.reserve(2 * USD, b) as any).budget, "deployment"); assert.equal(s.figures(b)!.reserved, 41); ok(s.reserve(5)); assert.equal(s.figures("matrix~ann~x"), undefined);
 });
 test("another object takes over what was counted", () => { const { s } = setup(); s.reserve(500_000); const next = setup().s; next.take(s.spent()); assert.equal(next.use()[0]!.used, 0.5); });
+test("a reservation that arrives after its request was cancelled is given back", async () => {
+  const late = Promise.withResolvers<{ hour: number }>(), log: unknown[] = [], abort = new AbortController(), never = () => assert.fail("it was sent");
+  const p = metered({ id: "p", name: "p", auth: {}, getModels: () => [], stream: never, streamSimple: never } as unknown as Provider, () => PRICE, { reserve: () => late.promise, settle: async (...a) => { log.push(a); } });
+  const result = p.streamSimple(model, context, { signal: abort.signal }).result(); await new Promise((r) => setTimeout(r, 5)); abort.abort(); assert.equal((await result).stopReason, "aborted"); assert.deepEqual(log, []);
+  late.resolve({ hour: 7 }); await new Promise((r) => setTimeout(r, 5)); assert.deepEqual(log, [[7, most, 0]]);
+});

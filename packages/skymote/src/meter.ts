@@ -39,7 +39,12 @@ export function metered(provider: Provider, price: () => Price, ledger: Ledger):
       let most: number, hour: number;
       try {
         most = mostOf(price(), context);
-        const reservation = await withDeadline(LEDGER_MS, signal, "The budget", () => ledger.reserve(most));
+        let asked: Promise<Reservation> | undefined;
+        const reservation = await withDeadline(LEDGER_MS, signal, "The budget", () => (asked = ledger.reserve(most))).catch((error) => {
+          // Nothing will be sent, so what is reserved after all is given back. Otherwise a host's session would lose it for ever.
+          void asked?.then((late) => "refused" in late ? undefined : ledger.settle(late.hour, most, 0)).catch((e) => console.error("a reservation without a request stays", e));
+          throw error;
+        });
         if ("refused" in reservation) return fail(reservation.refused); // "Out of budget" is not retried by Pi
         hour = reservation.hour;
       } catch (error) { return fail(`Connection error while checking the budget: ${error instanceof Error ? error.message : error}`); } // retried

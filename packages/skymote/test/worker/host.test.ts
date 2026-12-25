@@ -69,3 +69,10 @@ test("a silent script shows that it is alive", async () => {
   const c = await Client.open(true, await token("silent")), id = await c.new(); await c.reply(c.prompt(id, `RUN\nawait tools.sandbox_create({ id: "a" }); await tools.sandbox_exec({ id: "a", command: "sleep 5" }); return 1`)); await c.idle(id);
   const states = c.updates(id).filter((u) => u["sessionUpdate"] === "state_update").map((u) => u["state"]); assert.ok(states.filter((s) => s === "running").length >= 3, String(states)); assert.equal(states.at(-1), "idle");
 });
+test("a client that comes back is told how the work ended and the figures of now, also after a restart", async () => {
+  const c = await Client.open(true, await token("back", { spend: 200_000 })), one = await c.new(), two = await c.new(); await say(c, one, "one"); await say(c, two, "two, which costs more"); await c.close();
+  await raw(`hosted/back/${one}/restart`); await sleep(300); const now = await host("POST", "back", { rev: 2, spend: 300_000 });
+  const d = await Client.open(true, await token("back", { spend: 200_000 })); await d.ask("session/resume", { sessionId: one, cwd: "/", replayFrom: { type: "start" } }); await until("figures", async () => d.updates(one).some((u) => u["sessionUpdate"] === "usage_update"));
+  assert.deepEqual({ status: 200, ...d.updates(one).findLast((u) => u["sessionUpdate"] === "usage_update")!["_meta"]["skymote/spending"] }, now); assert.equal(now["rev"], 2);
+  assert.equal(d.updates(one).findLast((u) => u["sessionUpdate"] === "state_update")!["stopReason"], "end_turn");
+});

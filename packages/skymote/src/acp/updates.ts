@@ -32,7 +32,8 @@ export class Transcript {
     if (record.kind === "pi.compaction") return [{ sessionUpdate: "compaction_update", compactionId: messageId, status: "completed" }];
     if (m.role === "user") {
       const kept = record.kind === PROMPT_ENTRY ? (record.data as { prompt: ContentBlock[] }).prompt : undefined;
-      return [{ sessionUpdate: "user_message", messageId, content: kept ?? [words(textOf(m.content))] }];
+      // A prompt comes only between steps. A call without a result here belongs to work that was stopped.
+      return [...this.abandon(), { sessionUpdate: "user_message", messageId, content: kept ?? [words(textOf(m.content))] }];
     }
     if (m.role === "toolResult") {
       const call = this.#open.get(m.toolCallId);

@@ -21,6 +21,7 @@ import { metered, mostOf } from "./meter.ts";
 import { INSTRUCTIONS, ROLE, skillsSection } from "./prompt.ts";
 import { limitScript } from "./script-options.ts";
 import { DIRECTORY_LIMITS } from "./sessions.ts";
+import { isHosted } from "./host.ts";
 import { treasuryOf } from "./treasury.ts";
 import { sandboxExtension } from "./tools.ts";
 
@@ -132,6 +133,11 @@ export class Session extends DurableObject<Env> {
     const kv = this.ctx.storage.kv, before = kv.get<{ micros: number }>("cost")?.micros ?? 0;
     if (!this.#erasing) kv.put("cost", { micros: before + micros, ...(figures ? { figures } : {}) });
   }
+  /** Other conversations of the same host's session spend from the same allowance. */
+  async #refresh() {
+    const figures = await withDeadline(5000, undefined, "figures", () => treasuryOf(this.env).figures(this.#user()));
+    if (figures && this.ctx.storage.kv.get("cost") !== undefined) { this.#costs(0, figures); this.#tellCosts(); }
+  }
   #tellCosts(): Source["cost"] {
     const cost = this.ctx.storage.kv.get<{ micros: number; figures?: Figures }>("cost");
     if (!cost) return undefined;
@@ -193,6 +199,7 @@ export class Session extends DurableObject<Env> {
     if (this.#erasing) return false;
     await this.#open();
     await this.#jobs.ensureExpiry(DIRECTORY_LIMITS.unusedMs);
+    if (isHosted(this.#user())) await this.#refresh().catch((error) => console.error("figures", error));
     return this.#subscribers.add(client, after === undefined ? await this.#newestEntry() : await this.#before(after), after !== undefined);
   }
   /** The last place at or before an entry where no call was open: right before a prompt. What is repeated from there replaces itself. */
@@ -302,10 +309,8 @@ export class Session extends DurableObject<Env> {
   #started() {
     const kv = this.ctx.storage.kv, from = kv.get<number>("activeFrom"), ended = kv.get<StateUpdate>("ended");
     if (kv.get("activeSince") !== undefined) return this.#follow();
-    if (from !== undefined) {
-      if (ended) this.#state = { version: this.#state.version + 1, update: ended };
-      this.#subscribers.restore(from);
-    }
+    if (ended) this.#state = { version: this.#state.version + 1, update: ended }; // also for a client that was away and wants to know how it ended
+    if (from !== undefined) this.#subscribers.restore(from);
     void this.#rest();
   }
   /** Nothing is accompanied now. If something still waits, go on; otherwise deliver the end of the last run, and only then forget it. */
@@ -321,7 +326,7 @@ export class Session extends DurableObject<Env> {
       if (waits || kv.get("activeFrom") === undefined) return;
       await this.#subscribers.settled();
       if (busy() || kv.get("activeSince") !== undefined) return;
-      kv.delete("activeFrom"); kv.delete("ended");
+      kv.delete("activeFrom");
       await this.#jobs.told();
     } catch (error) { console.error("rest", error); }
   }

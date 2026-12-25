@@ -38,7 +38,11 @@ export class Directory extends DurableObject<Env> {
   async deleteAll(): Promise<void> { await this.ctx.storage.setAlarm(Date.now()); this.list.markAll(); }
   override async alarm() {
     let failed = false, last = "";
-    for (let ids; (ids = this.list.deleting(last)).length > 0; ) for (last of ids) await this.erase(last).catch((error) => { failed = true; console.error("delete will be repeated", error); });
+    for (let ids; (ids = this.list.deleting(last)).length > 0; ) {
+      last = ids.at(-1)!;
+      // All at once: each ends its work first, and none may go on spending while it waits for another.
+      await Promise.all(ids.map((id) => this.erase(id).catch((error) => { failed = true; console.error("delete will be repeated", error); })));
+    }
     if (failed) await this.ctx.storage.setAlarm(Date.now() + DAY_MS);
   }
   /** Can be repeated from any point. The row goes last. */

@@ -73,7 +73,8 @@ public key under `access.hosts`. It then signs a JWT (Ed25519, `alg` `EdDSA`) fo
   they have cost stays recorded, and can still rise a little while the last request ends.
 - `reserved` belongs to requests that run, or whose cost never became known. It counts like `used`. Before each request the highest possible cost is
   reserved, about $0.04 at $1.20 per million output tokens. **With less than that left in `spend`, every prompt is refused.**
-- `usage_update` has the cost of the conversation, and the figures of the `sid` in `_meta["skymote/spending"]`. If money is missing, `_meta["skymote/budget"]`
+- `usage_update` has the cost of the conversation, and the figures of the `sid` in `_meta["skymote/spending"]`. Several conversations can tell them in any
+  order: the highest `rev`, and in it the highest `used`, is the newest. If money is missing, `_meta["skymote/budget"]`
   is `{ "scope": "session" }`, or `"deployment"` if the host cannot help.
 - Updates carry `_meta["skymote/entry"]`. After an interruption, `session/resume` with `replayFrom: { "type": "_skymote/after", "entry": <last> }` tells
   what came later. It begins at the prompt before that entry, so some updates come again, with the same ids.

@@ -67,3 +67,8 @@ test("after a restart the end of a run is told from the entries, also beyond the
   const { conversation, got, store, line } = setup(); store.put("subscribers", ["a"]); conversation.running = false; for (let i = 0; i < 2 * PAGE; i++) conversation.add("user", String(i));
   const after = new Subscribers(conversation, line, store); after.restore(3); await after.settled(); assert.deepEqual(texts(got), Array.from({ length: 2 * PAGE - 1 }, (_, i) => String(i + 1))); assert.equal(kinds(got).at(-1), "state_update");
 });
+test("a call of stopped work ends before the next prompt, also in a replay while other work runs", async () => {
+  const { conversation, got, subscribers } = setup(); conversation.running = false; conversation.becomes({ state: "running" }); const call = (task: number) => conversation.add("assistant", "", { stopReason: "toolUse", content: [{ type: "toolCall", id: "c", name: "codemode", arguments: { code: "return 1" } }] }, task);
+  call(5); conversation.add("user", "next"); call(6); await subscribers.add("a", 0, true);
+  assert.deepEqual((got as any[]).filter((u) => u.toolCallId).map((u) => [u.toolCallId, u.status]), [["t5/c", "in_progress"], ["t5/c", "cancelled"], ["t6/c", "in_progress"]]);
+});

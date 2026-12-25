@@ -120,13 +120,13 @@ export class Access extends RealAccess {
 
 export default {
   async fetch(request, env) {
-    const url = new URL(request.url), [root, target, name, method] = url.pathname.split("/").slice(1);
+    const url = new URL(request.url), [root, target, name, method, act = "stored"] = url.pathname.split("/").slice(1);
     if (root !== "test") return worker.fetch(request, env);
     // As if the secret had been set.
     if (target === "enroll") return worker.fetch(new Request(new URL("/enroll", url), { method: "POST", headers: request.headers }), { ...env, ...await request.json() as object });
     const args = await request.json() as unknown[];
     if (target === "skill") { for (const [path, text] of Object.entries(args[0] as Record<string, string>)) await env.SKILLS.put(`releases/${env.RELEASE}/skills/${name}/${path}`, text); return Response.json(null); }
-    if (target === "hosted") return Response.json(await (env.SESSION.getByName(`matrix~draven~${name}/${method}`) as unknown as { stored(): Promise<unknown> }).stored());
+    if (target === "hosted") return Response.json(await (env.SESSION.getByName(`matrix~draven~${name}/${method}`) as unknown as Record<string, () => Promise<unknown>>)[act]!() ?? null);
     if (target === "connection" && method === "name") return Response.json(connection);
     const stub = (target === "connection" ? env.CONNECTION.getByName(decodeURIComponent(name!)) : target === "access" ? env.ACCESS.getByName("access") : target === "treasury" ? env.TREASURY.getByName("treasury") : target === "directory" ? env.DIRECTORY.getByName(env.OWNER) : env.SESSION.getByName(`${env.OWNER}/${name}`)) as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
     try { return Response.json((await stub[method!]!(...args)) ?? null); } catch (error) { return Response.json({ crash: String(error) }); }

@@ -20,6 +20,7 @@ export class Treasury extends DurableObject<Env> {
   async settle(scope: string, hour: number, reserved: number, actual: number): Promise<Figures | null> { return (await this.#ready()).settle(hour, reserved, actual, scope) ?? null; }
   /** Set what a session of a host may spend, unless something newer is known. Returns what counts now. */
   async allow(scope: string, rev: number, spend: number): Promise<Figures> { return (await this.#ready()).allow(scope, rev, spend); }
+  async figures(scope: string): Promise<Figures | null> { return (await this.#ready()).figures(scope) ?? null; }
   async use(): Promise<Use[]> { return (await this.#ready()).use(); }
 }
 export const treasuryOf = (env: Env) => env.TREASURY.getByName("treasury");

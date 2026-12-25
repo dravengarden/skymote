@@ -37,6 +37,13 @@ test("a revoked machine that only listens gets nothing more, others do, and the 
   await c.reply(c.prompt(id, `RUN\nawait tools.sandbox_create({ id: "a" }); for (let i = 0; i < 8; i++) await tools.sandbox_exec({ id: "a", command: "sleep 0.7" }); return "finished"`)); await revoke("listener"); await sleep(1600); const from = c.log.length;
   assert.equal((await other.idle(id))["stopReason"], "end_turn"); assert.equal(c.closed, 4401); assert.ok(c.log.length - from <= 0, "something was sent after the check"); assert.match(other.view(id).at(-1)!["text"], /finished/);
 });
+test("a revoked machine gets no late refusal and no answer to nonsense", async () => {
+  for (const name of ["late", "nonsense"]) {
+    const token = await add(name), c = await Client.open(true, token), id = await c.new(); await raw(`session/${id}/failAt`, "late");
+    if (name === "late") { c.prompt(id, "x"); await sleep(300); await revoke(name); } else { await revoke(name); c.send("no json"); }
+    const from = c.log.length; await until("closed", async () => c.closed, 8000); assert.equal(c.closed, 4401); assert.deepEqual(c.log.slice(from), []);
+  }
+});
 test("if nobody can say who has access, nobody gets in and nothing is sent", async () => {
   const token = await add("doubt"), c = await Client.open(true, token), id = await c.new();
   await raw("access/x/fail", true);

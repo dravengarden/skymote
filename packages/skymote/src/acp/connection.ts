@@ -74,7 +74,7 @@ export class Connection extends DurableObject<Env> {
     if (typeof data !== "string") return socket.close(1003, "Only text");
     if (data.length > MAX_MESSAGE) return socket.close(1009, "Too long");
     let message: unknown;
-    try { message = JSON.parse(data); } catch { return this.#send(socket, { id: null, error: { code: -32700, message: "This is not JSON" } }); }
+    try { message = JSON.parse(data); } catch { if (await this.#allowed(socket)) this.#send(socket, { id: null, error: { code: -32700, message: "This is not JSON" } }); return; }
     const { id, method, params } = (message !== null && typeof message === "object" ? message : {}) as Params;
     const known = typeof id === "string" || typeof id === "number" || id === null;
     if (known && method === undefined) return this.#answers.get(String(id))?.(); // only frees memory
@@ -85,14 +85,13 @@ export class Connection extends DurableObject<Env> {
     const given = params !== null && typeof params === "object" ? params as Params : {};
     try {
       if (id === undefined) return await this.#notified(socket, method, given);
-      const result = await this.#answer(socket, method, given); // can take long
-      if (await this.#trusts(socket)) this.#send(socket, { id, result });
+      await this.#reply(socket, { id, result: await this.#answer(socket, method, given) });
     } catch (error) {
       if (error instanceof Lost) return socket.close(1011, "The outcome of a prompt is not known");
       if (!(error instanceof Refusal)) console.error(method, error);
       if (id === undefined) return;
       const { code, message, data } = error instanceof Refusal ? error : new Refusal(-32603, "Skymote failed");
-      this.#send(socket, { id, error: { code, message, ...(data === undefined ? {} : { data }) } });
+      await this.#reply(socket, { id, error: { code, message, ...(data === undefined ? {} : { data }) } });
     }
   }
   override async webSocketClose(socket: WebSocket) { await this.#left(socket); }
@@ -123,6 +122,9 @@ export class Connection extends DurableObject<Env> {
 
   /** Whether something may be sent to it now. */
   async #trusts(socket: WebSocket) { return Date.now() - this.#trusted < this.recheckMs || await this.#allowed(socket); }
+
+  /** The work before it can have taken long, so access may have ended meanwhile. */
+  async #reply(socket: WebSocket, message: object) { if (await this.#trusts(socket)) this.#send(socket, message); }
 
   // Calls from a session.
 

@@ -56,7 +56,7 @@ export class Session extends RealSession {
   // Failures on request. They are over after a restart.
   #fail = "";
   failAt(point: string) { this.#fail = point; }
-  override async insert(...args: Parameters<RealSession["insert"]>) { if (this.#fail === "insert") throw new Error("insert fails"); return super.insert(...args); }
+  override async insert(...args: Parameters<RealSession["insert"]>) { if (this.#fail === "insert") throw new Error("insert fails"); if (this.#fail === "late") { await new Promise((r) => setTimeout(r, 2500)); return { refused: "refused late" }; } return super.insert(...args); }
   subscribers() { return this.ctx.storage.kv.get("subscribers") ?? []; }
   holdTimer() { setTimeout(() => {}, 60_000); }
   restart() { setTimeout(() => this.ctx.abort("restart"), 0); }

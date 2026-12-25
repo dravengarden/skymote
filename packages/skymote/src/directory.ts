@@ -4,15 +4,11 @@ import { Spending } from "./budget.ts";
 import type { Env } from "./env.ts";
 import { DAY_MS, SessionList, type DirectoryLimits, type Expiry } from "./sessions.ts";
 
-/** One object per user, named by the user. It alone deletes sessions, so a deletion can always be continued. */
+/** One object per user, named by the user, and one per session of a host, named by `scopeOf`. It alone deletes sessions, so a deletion can always be continued. */
 export class Directory extends DurableObject<Env> {
   protected limits: Partial<DirectoryLimits> = {};
   #list?: SessionList;
   protected get list() { return (this.#list ??= new SessionList(this.ctx.storage, { limits: this.limits })); }
-
-  #spending?: Spending;
-  protected budgets(): unknown { return this.env.BUDGETS; }
-  protected get spending() { return (this.#spending ??= new Spending(this.ctx.storage, () => this.budgets())); }
 
   create(title?: string) { return this.list.create(title); }
   begin(id: string, title: string) { return this.list.begin(id, title) ?? null; }
@@ -23,11 +19,8 @@ export class Directory extends DurableObject<Env> {
   allowance(id: string) { return this.list.allowance(id); }
   used(id: string, activeMs: number, bytes: number) { this.list.used(id, activeMs, bytes); return this.list.allowance(id); }
 
-  // Money for the model, shared by all sessions of the user.
-  overBudget(micros: number) { return this.spending.refusal(micros) ?? null; }
-  reserve(micros: number) { return this.spending.reserve(micros); }
-  settle(hour: number, reserved: number, actual: number) { this.spending.settle(hour, reserved, actual); }
-  use() { return this.spending.use(); }
+  /** What was spent before `Treasury` counted. */
+  spent() { return new Spending(this.ctx.storage, () => this.env.BUDGETS).spent(); }
 
   /** Called by a session at its expiry time. The deletion itself runs from the alarm, not inside the session's call. */
   async expire(id: string): Promise<Expiry> {
@@ -41,6 +34,8 @@ export class Directory extends DurableObject<Env> {
     this.list.markDeleting(id);
     await this.erase(id).catch((error) => console.error("delete will be repeated", error));
   }
+  /** Delete all sessions. After this returns they are gone for the user; the clean-up follows. */
+  async deleteAll(): Promise<void> { await this.ctx.storage.setAlarm(Date.now()); this.list.markAll(); }
   override async alarm() {
     let failed = false, last = "";
     for (let ids; (ids = this.list.deleting(last)).length > 0; ) for (last of ids) await this.erase(last).catch((error) => { failed = true; console.error("delete will be repeated", error); });

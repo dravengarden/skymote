@@ -21,6 +21,7 @@ export const DIRECTORY_SQL = {
   touch: "UPDATE sessions SET updated_at = ?, bytes = ?, active_ms = active_ms + ? WHERE id = ? AND state <> 'deleting'",
   markDeleting: "UPDATE sessions SET state = 'deleting' WHERE id = ? AND state <> 'deleting'",
   deleting: "SELECT id FROM sessions WHERE state = 'deleting' AND id > ? ORDER BY id LIMIT ?",
+  ids: "SELECT id FROM sessions WHERE id > ? ORDER BY id LIMIT ?",
   remove: "DELETE FROM sessions WHERE id = ? AND state = 'deleting'",
   day: "SELECT active_ms FROM days WHERE day = ?",
   addDay: "INSERT INTO days (day, active_ms) VALUES (?, ?) ON CONFLICT (day) DO UPDATE SET active_ms = active_ms + excluded.active_ms",
@@ -90,6 +91,8 @@ export class SessionList {
     return "gone";
   }
   markDeleting(id: string) { this.#rows(DIRECTORY_SQL.markDeleting, id); }
+  /** Mark all, also those without a prompt. */
+  markAll() { for (let last = "", rows; (rows = this.#rows(DIRECTORY_SQL.ids, last, 100)).length > 0; ) for (const row of rows) this.markDeleting(last = row["id"] as string); }
   deleting(after = ""): string[] { return this.#rows(DIRECTORY_SQL.deleting, after, this.#limits.deleteBatch).map((r) => r["id"] as string); }
   removed(id: string) { this.#rows(DIRECTORY_SQL.remove, id); }
 

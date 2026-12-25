@@ -8,7 +8,7 @@
   "preview_urls": false,
   "limits": { "cpu_ms": 60000 },
   "define": { "SKYMOTE_INSTRUCTIONS": "\"Call the owner captain.\"" },
-  "vars": { "RELEASE": "r1", "OWNER_TOKEN": "test-token", "OWNER": "draven", "MODEL": "@cf/deepseek-ai/deepseek-v4.1-flash-1214",
+  "vars": { "RELEASE": "r1", "HOSTS": [{ "name": "matrix", "keys": ["6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw"], "users": ["draven"] }], "OWNER_TOKEN": "test-token", "OWNER": "draven", "MODEL": "@cf/deepseek-ai/deepseek-v4.1-flash-1214",
     "PRICE": { "input": 0.3, "cached": 0.006, "output": 1.2 }, "BUDGETS": [{ "window": "7d", "usd": 1000 }] },
   "r2_buckets": [{ "binding": "SKILLS", "bucket_name": "skymote-skills" }],
   "durable_objects": { "bindings": [
@@ -16,11 +16,13 @@
     { "name": "DIRECTORY", "class_name": "Directory" },
     { "name": "CONNECTION", "class_name": "Connection" },
     { "name": "ACCESS", "class_name": "Access" },
+    { "name": "TREASURY", "class_name": "Treasury" },
     { "name": "SCRIPT", "class_name": "CodemodeSandbox", "script_name": "skymote-script" }
   ] },
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["Session", "Directory"] },
     { "tag": "v2", "new_sqlite_classes": ["Connection"] },
-    { "tag": "v3", "new_sqlite_classes": ["Access"] }
+    { "tag": "v3", "new_sqlite_classes": ["Access"] },
+    { "tag": "v4", "new_sqlite_classes": ["Treasury"] }
   ]
 }

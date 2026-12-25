@@ -9,8 +9,8 @@ const ok = (r: ReturnType<Spending["reserve"]>) => { assert.ok("hour" in r, JSON
 test("no statement scans or sorts a table", () => { const { store } = setup(); for (const q of Object.values(BUDGET_SQL)) assert.deepEqual(scans(store.db, q), [], q); });
 test("the window slides: room comes back when the hour has left it, never early", () => {
   const { s, clock } = setup(); ok(s.reserve(0.6 * USD)); clock.now += 5 * HOUR_MS; ok(s.reserve(0.4 * USD));
-  assert.match(s.refusal(1)!, /\$1\.00 of \$1\.00 for 24h .* from 2026-01-02 11:00 UTC/);
-  clock.now = Date.UTC(2026, 0, 2, 10, 59); assert.ok(s.refusal(1)); clock.now = Date.UTC(2026, 0, 2, 11, 0); assert.equal(s.refusal(0.6 * USD), undefined); assert.match(s.refusal(0.7 * USD)!, /from 2026-01-02 16:00 UTC/);
+  assert.match(s.refusal(1)!.refused, /\$1\.00 of \$1\.00 for 24h .* from 2026-01-02 11:00 UTC/);
+  clock.now = Date.UTC(2026, 0, 2, 10, 59); assert.ok(s.refusal(1)); clock.now = Date.UTC(2026, 0, 2, 11, 0); assert.equal(s.refusal(0.6 * USD), undefined); assert.match(s.refusal(0.7 * USD)!.refused, /from 2026-01-02 16:00 UTC/);
 });
 test("no stretch of 24 hours ever exceeds the budget", () => {
   const { s, clock } = setup([{ window: "24h", usd: 1 }]); const spent: { at: number; micros: number }[] = []; let seed = 7; const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
@@ -18,7 +18,7 @@ test("no stretch of 24 hours ever exceeds the budget", () => {
   assert.ok(spent.length > 500 && spent.length < 3000); for (const { at } of spent) assert.ok(spent.filter((x) => x.at <= at && x.at > at - 24 * HOUR_MS).reduce((n, x) => n + x.micros, 0) <= USD);
 });
 test("all budgets apply, and one that is too small says so", () => {
-  const { s, clock } = setup(); for (let i = 0; i < 3; i++) { ok(s.reserve(USD)); clock.now += 25 * HOUR_MS; } assert.match(s.refusal(1)!, /for 30d/); assert.deepEqual(s.use().map((u) => u.used), [0, 3]); assert.match(s.refusal(5 * USD)!, /too small/);
+  const { s, clock } = setup(); for (let i = 0; i < 3; i++) { ok(s.reserve(USD)); clock.now += 25 * HOUR_MS; } assert.match(s.refusal(1)!.refused, /for 30d/); assert.deepEqual(s.use().map((u) => u.used), [0, 3]); assert.match(s.refusal(5 * USD)!.refused, /too small/);
 });
 test("a settled reservation counts what was used, an unsettled one all of it", () => {
   const { s, clock } = setup(); const hour = ok(s.reserve(900_000)); assert.ok("refused" in s.reserve(200_000)); clock.now += HOUR_MS; s.settle(hour, 900_000, 100_000); ok(s.reserve(200_000)); assert.equal(s.use()[0]!.used, 0.3);
@@ -56,3 +56,11 @@ test("a rejected request is free, an unclear one keeps its reservation", async (
   assert.equal(finalCost(PRICE, failed(429)), 0); for (const m of [failed(), failed(502), message({ usage: usage(0, 0, 0) })]) assert.equal(finalCost(PRICE, m), undefined);
   assert.deepEqual((await request(failed(429))).log[1], ["settle", 1, most, 0]); for (const f of [failed(), "throws", "ends"] as const) { const r = await request(f); assert.equal(r.log.length, 1); assert.equal(r.result.stopReason, "error"); }
 });
+test("the allowance of a host's session: the highest rev counts, nothing is added up, and what runs counts", () => {
+  const { s } = setup(), a = "matrix~ann~one", b = "matrix~ann~two"; assert.deepEqual([(s.reserve(1, a) as any).budget], ["session"]);
+  s.allow(a, 5, 100); assert.deepEqual(s.allow(a, 4, 900), { rev: 5, spend: 100, used: 0, reserved: 0 }); assert.equal(s.allow(a, 5, 900).spend, 100); s.allow(b, 1, 1000);
+  const hour = ok(s.reserve(60, a)); assert.deepEqual(s.figures(a), { rev: 5, spend: 100, used: 0, reserved: 60 }); assert.equal((s.reserve(41, a) as any).budget, "session"); ok(s.reserve(41, b)); ok(s.reserve(40, a));
+  assert.deepEqual(s.settle(hour, 60, 75, a), { rev: 5, spend: 100, used: 75, reserved: 40 }); assert.ok("refused" in s.reserve(0, a), "it cost more than was reserved"); assert.equal(s.allow(a, 6, 200).used, 75); ok(s.reserve(85, a)); assert.ok("refused" in s.reserve(1, a));
+  s.allow(b, 2, 1e9); assert.equal((s.reserve(2 * USD, b) as any).budget, "deployment"); assert.equal(s.figures(b)!.reserved, 41); ok(s.reserve(5)); assert.equal(s.figures("matrix~ann~x"), undefined);
+});
+test("another object takes over what was counted", () => { const { s } = setup(); s.reserve(500_000); const next = setup().s; next.take(s.spent()); assert.equal(next.use()[0]!.used, 0.5); });

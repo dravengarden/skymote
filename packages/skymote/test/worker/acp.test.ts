@@ -159,6 +159,6 @@ test("close does not wait for the next work of somebody else, and everyone learn
 });
 
 test("without a budget a prompt is refused, and the session stays new", async () => {
-  const c = await Client.open(), id = await c.new(); for (const [budget, says] of [[[{ window: "24h", usd: 0 }], /Out of budget|failed before/], ["nonsense", /failed before/]] as const) { await raw("directory/x/budget", budget); assert.match((await c.reply(c.prompt(id, "x")))["error"].message, says); }
-  await raw("directory/x/budget", null); assert.ok(!(await c.ask("session/list"))["result"].sessions.some((s: any) => s.sessionId === id)); await c.reply(c.prompt(id, "y")); assert.equal((await c.idle(id))["stopReason"], "end_turn"); await c.close();
+  const c = await Client.open(), id = await c.new(); for (const [budget, says] of [[[{ window: "24h", usd: 0 }], /Out of budget|failed before/], ["nonsense", /failed before/]] as const) { await raw("treasury/x/budget", budget); assert.match((await c.reply(c.prompt(id, "x")))["error"].message, says); }
+  await raw("treasury/x/budget", null); assert.ok(!(await c.ask("session/list"))["result"].sessions.some((s: any) => s.sessionId === id)); await c.reply(c.prompt(id, "y")); assert.equal((await c.idle(id))["stopReason"], "end_turn"); await c.close();
 });

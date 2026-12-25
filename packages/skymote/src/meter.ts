@@ -7,7 +7,7 @@ import type { Price, Reservation } from "./budget.ts";
 export const MAX_OUTPUT_TOKENS = 32_000;
 const LEDGER_MS = 10_000;
 
-export interface Ledger { reserve(micros: number): Promise<Reservation>; settle(hour: number, reserved: number, actual: number): Promise<void> }
+export interface Ledger { reserve(micros: number): Promise<Reservation>; settle(hour: number, reserved: number, actual: number): Promise<unknown> }
 
 export const costOf = (price: Price, usage: Pick<Usage, "input" | "output" | "cacheRead" | "cacheWrite">) =>
   Math.ceil((usage.input + usage.cacheWrite) * price.input + usage.cacheRead * price.cached + usage.output * price.output);

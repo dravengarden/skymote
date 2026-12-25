@@ -49,7 +49,7 @@ test("settings: comments, trailing commas, and nothing unknown", () => {
   assert.deepEqual(parseJsonc(`{ // a\n "u": "http://x/*y*/,]", /* b, */ "l": [1, 2, ], }`), { u: "http://x/*y*/,]", l: [1, 2] });
   assert.equal(canonical({ b: 1, a: [{ d: 1, c: 2 }] }), `{"a":[{"c":2,"d":1}],"b":1}`);
   const wrong: [object, RegExp][] = [[{ budget: [] }, /unknown field `budget`/], [{ name: "Sky" }, /`name`/], [{ budgets: [] }, /at least one budget/], [{ budgets: [{ window: "7d", usd: 1, extra: 1 }] }, /unknown field `extra`/],
-    [{ access: { users: [] } }, /exactly one/], [{ access: { users: [{ name: "a/b" }] } }, /name of a user/], [{ access: { users: [{ name: "a~b" }] } }, /name of a user/], [{ access: { users: [{ name: "ann" }], hosts: [] } }, /unknown field `hosts`/], [{ sandbox: { vpcService: "x", audience: "y" } }, /vpcService/]];
+    [{ access: { users: [] } }, /exactly one/], [{ access: { users: [{ name: "a/b" }] } }, /name of a user/], [{ access: { users: [{ name: "a~b" }] } }, /name of a user/], [{ access: { users: [{ name: "ann" }], host: [] } }, /unknown field `host`/], [{ sandbox: { vpcService: "x", audience: "y" } }, /vpcService/]];
   for (const [settings, error] of wrong) assert.throws(() => readDirectory(directory({}, settings)), error);
 });
 test("skills: whole, visible, and inside the directory", () => {

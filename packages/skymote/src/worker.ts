@@ -1,5 +1,7 @@
-import { ask, enroll, identify } from "./access.ts";
+import { ask, enroll, granted, identify, type Holder } from "./access.ts";
 import type { Env } from "./env.ts";
+import { scopeOf } from "./host.ts";
+import { treasuryOf } from "./treasury.ts";
 
 const json = (value: unknown, status = 200) => Response.json(value, { status });
 const refuse = (error: string, status = 400) => json({ error }, status);
@@ -22,6 +24,11 @@ async function body(request: Request): Promise<Record<string, unknown>> {
  * GET    /machines              who has access
  * DELETE /machines/:name        end the access of a machine
  * POST   /enroll                a new machine with its own token; see `skymote machines add`
+ *
+ * With the token of a host, only for the session that it names:
+ * GET    /acp
+ * POST   /host/session          what it may spend and has spent, after this token
+ * DELETE /host/session          the same, and all its conversations are deleted
  */
 export async function handle(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url), [root, id, action, ...rest] = url.pathname.split("/").slice(1), { method } = request;
@@ -29,17 +36,26 @@ export async function handle(request: Request, env: Env): Promise<Response> {
     const machine = await enroll(request, env);
     return machine ? json({ name: machine.name, expiresAt: machine.expiresAt }) : refuse("Unauthorized", 401);
   }
+  const connect = (name: string, holder: Holder) => request.headers.get("upgrade")?.toLowerCase() !== "websocket" ? refuse("Expected a WebSocket", 426)
+    // The token stays here. The object only has to know whom to ask about.
+    : env.CONNECTION.getByName(`${name}/${crypto.randomUUID()}`).fetch("https://connection/", { headers: { upgrade: "websocket", "skymote-holder": JSON.stringify(holder) } });
+  const host = await granted(request, env);
+  if (host) {
+    const scope = scopeOf(host.grant), { rev, spend } = host.allowance, hosted = root === "host" && id === "session" && action === undefined;
+    if (!hosted && !(root === "acp" && !id)) return refuse("The token of a host is only for /acp and /host/session", 403);
+    if (hosted && method !== "POST" && method !== "DELETE") return refuse("Method not allowed", 405);
+    const figures = await treasuryOf(env).allow(scope, rev, spend);
+    if (!hosted) return connect(scope, { grant: host.grant });
+    if (method === "DELETE") await env.DIRECTORY.getByName(scope).deleteAll();
+    return json(figures);
+  }
   let caller;
   try { caller = await identify(request, env); } catch (error) { console.error("access", error); return refuse("It is not known who has access. Try again", 503); }
   if (!caller) return refuse("Unauthorized", 401);
   const { user } = caller;
-  if (root === "acp" && !id) {
-    if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return refuse("Expected a WebSocket", 426);
-    // The token stays here. The object only has to know whom to ask about.
-    return env.CONNECTION.getByName(`${user}/${crypto.randomUUID()}`).fetch("https://connection/", { headers: { upgrade: "websocket", "skymote-machine": caller.machine } });
-  }
+  if (root === "acp" && !id) return connect(user, { machine: caller.machine });
   if (root === "status" && id === undefined) return method !== "GET" ? refuse("Method not allowed", 405)
-    : json({ user, machine: caller.name ?? null, expiresAt: caller.expiresAt ?? null, release: env.RELEASE ?? null, model: env.MODEL, budgets: await env.DIRECTORY.getByName(user).use() });
+    : json({ user, machine: caller.name ?? null, expiresAt: caller.expiresAt ?? null, release: env.RELEASE ?? null, model: env.MODEL, budgets: await treasuryOf(env).use() });
   if (root === "machines" && action === undefined) {
     if (id === undefined) {
       if (method !== "GET") return refuse("Method not allowed", 405);

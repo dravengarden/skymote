@@ -102,7 +102,7 @@ return results.filter(r => r.exitCode !== 0)
 | Sandboxes per session | `max` of the pool | our `sandbox` tools |
 | Tool rounds per run | 50 | Pi, `maxTurns` |
 | Output per model request | 32,000 tokens, thinking included | the meter around the model provider (9.1) |
-| Money for the model, per user | $5 in any 7 days, $10 in any 30 days | the directory (9.1) |
+| Money for the model, per deployment | $5 in any 7 days, $10 in any 30 days | the treasury (9.1) |
 
 - **Script options.** The model can set `timeout_ms` and `max_output_tokens` in a script's first line, and Pi treats
   our values only as defaults. Our `beforeTool` hook rewrites that line: missing values are added and larger ones
@@ -331,21 +331,24 @@ Rules that keep it there:
 ### 9.1 Budgets for the model
 
 `budgets` in `skymote.jsonc` lists sliding windows, for example `{ "window": "7d", "usd": 5 }`. All of them apply, to all
-sessions of a user together. `model.price` holds the price of `model.id`; the two must be changed together. Workers AI has no
+sessions of the deployment together. `Treasury`, one object per deployment, keeps the account; at its first use it takes over what the owner's directory had counted. `model.price` holds the price of `model.id`; the two must be changed together. Workers AI has no
 spending limit of its own.
 
 - **Reserve, then settle.** A wrapper around the model provider sees every request, also retries and compaction. Before
-  sending, it books the highest possible cost in the directory: half the request's bytes as input tokens, and the longest
+  sending, it books the highest possible cost in the treasury: half the request's bytes as input tokens, and the longest
   answer. Afterwards it replaces that by the reported use. Sessions running at the same time therefore cannot exceed the
   budget together.
 - **Unknown means expensive.** If the use is not known, for example after a crash or an abort, the reservation stays. A
   request rejected with a 4xx status costs nothing.
-- **No budget, no request.** Wrong settings or an unreachable directory stop requests.
+- **No budget, no request.** Wrong settings or an unreachable treasury stop requests.
 - **One row per hour.** An hour counts until all of it has left the window. Room comes back up to an hour late, never early.
 - **When the budget is used up,** new prompts are refused and a run ends at its next model request. The answer says when
   there is room again. Commands that are already running finish.
 - **It is an estimate** from tokens and list prices. The bill can differ, and unusual input such as random data can cost
   more than was reserved; it is then settled at its real cost.
+
+- **A session of a host also has an allowance** (12.3): a total for its `sid`, checked in the same transaction as the budgets. It is a total and not
+  an amount to add, so a repeated or late token grants nothing twice. Deleting conversations does not reset it.
 
 ## 10. Storage, indexes and cleanup
 
@@ -385,7 +388,7 @@ deleting its whole database. Pi cannot delete a conversation inside a shared dat
 | Sandbox | With its session, or after 24 hours without use |
 | Session | 30 days after the last activity, unless pinned; or at once when the user deletes it |
 | Session that never got a prompt | After 1 day. It is not listed |
-| Active minutes per day and money per hour, in the directory | After 1 year |
+| Active minutes per day in the directory, money per hour in the treasury | After 1 year |
 
 **A session cleans up itself.** It has one job at its expiry time. Activity does not move the job, which would cost a
 write each time. When the job runs, it asks the directory, which either marks the session for deletion or answers with
@@ -443,7 +446,10 @@ the socket, or when a delivery finds the Connection gone.
 | Working directory | Only `/` |
 | `session/close`, `session/delete` | They end the work. Everybody who watches gets the final state first |
 
-Two extensions: `_skymote/pin` pins a session, and `"skymote/keepsPrompts": true` in the session capabilities tells a client
+**After an interruption** a client can ask for everything after an entry (`replayFrom: { type: "_skymote/after", entry }`). The Session goes back to the
+last prompt before it, because an entry in the middle of a run cannot be told without the calls it belongs to.
+
+More extensions: `_skymote/pin` pins a session, `_skymote/authorize` renews the token of a host, and `"skymote/keepsPrompts": true` in the session capabilities tells a client
 that it may repeat an uncertain prompt with the same key.
 
 After a run that failed, prompts that wait still run (`afterFailedRun: "continue"`). Otherwise they would stay without an answer.
@@ -486,7 +492,20 @@ asks again before it handles any message, and before it sends something if the l
 - **Its own token per machine** proves only that the token is there, not that it is the same machine. A copy works until it is revoked or ends.
 - `OWNER_TOKEN` is the older, shared token. `skymote machines` shows when it was last used. It goes away when nobody needs it.
 
-### 12.3 The command
+### 12.3 Hosts
+
+A host decides who and how much, Skymote does the work and keeps to it. The README has the contract; the reasons are:
+
+- **Every `sid` has its own objects,** called `<host>~<user>~<sid>`. A token therefore cannot name the conversation of another one, and no
+  operation has to remember to compare. Names of hosts and users contain neither `~` nor `/`, so these never meet the objects of a user. The price: the limit
+  of active minutes per day also counts per `sid`.
+- **An allowance in advance,** instead of asking the host before each request. So work goes on while the host is away, and it needs no address.
+- **Nothing is stored about tokens.** The Worker checks the signature. The connection keeps what the token said, and compares it with the time and with
+  `access.hosts` at every message and delivery. An object that is awake can see a new configuration up to 5 minutes late.
+- **Only `/acp` and `/host/session`** take such a token. The routes for machines, and those that manage access, refuse it.
+- **A stolen private key** makes its owner any of the host's users until it is removed, within `budgets`.
+
+### 12.4 The command
 
 It is made for agents first, and people get the same with nicer output: one JSON value with `--json`, errors with a fixed code and a hint what to do,
 exit codes, and no question that a program would have to answer. What cannot be undone, costs access or changes the deployment ends with exit

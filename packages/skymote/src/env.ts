@@ -3,7 +3,9 @@ import type { Access } from "./access.ts";
 import type { Connection } from "./acp/connection.ts";
 import type { Budget, Price } from "./budget.ts";
 import type { Directory } from "./directory.ts";
+import type { Host } from "./host.ts";
 import type { Session } from "./session.ts";
+import type { Treasury } from "./treasury.ts";
 
 export interface Env {
   readonly SESSION: DurableObjectNamespace<Session>;
@@ -12,6 +14,8 @@ export interface Env {
   readonly CONNECTION: DurableObjectNamespace<Connection>;
   /** One object, named `access`. */
   readonly ACCESS: DurableObjectNamespace<Access>;
+  /** One object, named `treasury`. */
+  readonly TREASURY: DurableObjectNamespace<Treasury>;
   /** `CodemodeSandbox` of the script Worker. */
   readonly SCRIPT: { getByName(name: string): CodemodeRemote };
   readonly AI: Ai;
@@ -26,6 +30,8 @@ export interface Env {
   readonly OWNER: string;
   /** The release that `skymote apply` deployed. Its skills are in the bucket below `releases/<release>/skills/`. */
   readonly RELEASE?: string;
+  /** Who else may let users in, see `host.ts`. */
+  readonly HOSTS?: Host[];
   /** How long the token of a machine lasts. */
   readonly TOKEN_DAYS?: number;
   /** Secret, from the time before every machine had its own token. Whoever has it is the owner. */

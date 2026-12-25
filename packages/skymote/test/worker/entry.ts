@@ -5,7 +5,9 @@ import type { Pool, SandboxProvider } from "@skymote/sandbox";
 import { memoryProvider } from "@skymote/sandbox/memory";
 import { Access as RealAccess } from "../../src/access.ts";
 import { Connection as RealConnection } from "../../src/acp/connection.ts";
+import { HOUR_MS, Spending } from "../../src/budget.ts";
 import { Directory as RealDirectory } from "../../src/directory.ts";
+import { Treasury as RealTreasury } from "../../src/treasury.ts";
 import type { Env } from "../../src/env.ts";
 import { Session as RealSession, SESSION_LIMITS } from "../../src/session.ts";
 import worker from "../../src/index.ts";
@@ -23,7 +25,7 @@ const machine: SandboxProvider = { ...boxes,
   async stop(ref, op) { stopped.add(`${ref} ${op}`); } };
 
 export class Session extends RealSession {
-  protected override get limits() { return { ...SESSION_LIMITS, turns: 5 }; }
+  protected override get limits() { return { ...SESSION_LIMITS, turns: 5, ...(this.ctx.id.name!.includes("~silent/") ? { signMs: 1500 } : {}) }; }
   protected override model() { return { provider: "faux", id: "scripted" }; }
   protected override provider(): Provider {
     const faux = fauxProvider({ provider: "faux", models: [{ id: "scripted" }] });
@@ -74,9 +76,6 @@ export class Session extends RealSession {
 export class Directory extends RealDirectory {
   #crash = "";
   crashAt(point: string, session: string) { this.#crash = point; if (point === "sandboxes") crashOnDestroy = `${this.ctx.id.name}/${session}`; }
-  protected override budgets() { return budgets ?? super.budgets(); }
-  budget(value: unknown) { budgets = value ?? undefined; }
-  spend(micros: number) { return this.reserve(micros); }
   protected override limits = directoryLimits;
   limit(limits: Record<string, number>) { directoryLimits = limits; setTimeout(() => this.ctx.abort("new limits"), 0); }
   protected override async erase(id: string) {
@@ -85,6 +84,8 @@ export class Directory extends RealDirectory {
     if (this.#crash === "erased") { await this.env.SESSION.getByName(`${this.ctx.id.name}/${id}`).erase(); this.ctx.abort("crash before the row is removed"); }
     return super.erase(id);
   }
+  /** As before `Treasury` existed. */
+  spend(micros: number) { new Spending(this.ctx.storage, () => []).take([{ hour: Math.floor(Date.now() / HOUR_MS), micros }]); }
   /** What the alarm would do later. */
   async retryNow() { await this.alarm(); return { alarm: await this.ctx.storage.getAlarm(), rows: this.ctx.storage.sql.exec("SELECT id, state FROM sessions").toArray() }; }
   async age(id: string, ms: number) { this.ctx.storage.sql.exec("UPDATE sessions SET updated_at = updated_at - ? WHERE id = ?", ms, id); return this.expire(id); }
@@ -104,6 +105,11 @@ export class Connection extends RealConnection {
   async stored() { return (await this.ctx.storage.list()).size; }
 }
 
+export class Treasury extends RealTreasury {
+  protected override budgets() { return budgets ?? super.budgets(); }
+  budget(value: unknown) { budgets = value ?? undefined; }
+  restart(begun = true) { if (!begun) this.ctx.storage.kv.delete("begun"); setTimeout(() => this.ctx.abort("restart"), 0); }
+}
 export class Access extends RealAccess {
   #fails = false;
   /** Every question fails, as if the object could not be reached. */
@@ -120,8 +126,9 @@ export default {
     if (target === "enroll") return worker.fetch(new Request(new URL("/enroll", url), { method: "POST", headers: request.headers }), { ...env, ...await request.json() as object });
     const args = await request.json() as unknown[];
     if (target === "skill") { for (const [path, text] of Object.entries(args[0] as Record<string, string>)) await env.SKILLS.put(`releases/${env.RELEASE}/skills/${name}/${path}`, text); return Response.json(null); }
+    if (target === "hosted") return Response.json(await (env.SESSION.getByName(`matrix~draven~${name}/${method}`) as unknown as { stored(): Promise<unknown> }).stored());
     if (target === "connection" && method === "name") return Response.json(connection);
-    const stub = (target === "connection" ? env.CONNECTION.getByName(decodeURIComponent(name!)) : target === "access" ? env.ACCESS.getByName("access") : target === "directory" ? env.DIRECTORY.getByName(env.OWNER) : env.SESSION.getByName(`${env.OWNER}/${name}`)) as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
+    const stub = (target === "connection" ? env.CONNECTION.getByName(decodeURIComponent(name!)) : target === "access" ? env.ACCESS.getByName("access") : target === "treasury" ? env.TREASURY.getByName("treasury") : target === "directory" ? env.DIRECTORY.getByName(env.OWNER) : env.SESSION.getByName(`${env.OWNER}/${name}`)) as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
     try { return Response.json((await stub[method!]!(...args)) ?? null); } catch (error) { return Response.json({ crash: String(error) }); }
   },
 } satisfies ExportedHandler<Env>;

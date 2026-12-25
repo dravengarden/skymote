@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { Problem } from "../problem.ts";
+import { type Host } from "../host.ts";
 import { checkBudgets, checkPrice, type Budget, type Price } from "../budget.ts";
 
 /** The settings of a deployment, as `skymote.jsonc` has them. */
@@ -13,7 +14,7 @@ export interface Settings {
   readonly budgets: readonly Budget[];
   /** The runner on a machine, through Workers VPC. */
   readonly sandbox?: { readonly vpcService: string; readonly audience: string };
-  readonly access: { /** How long the token of a machine lasts. */ readonly tokenDays: number; readonly users: readonly { readonly name: string }[] };
+  readonly access: { /** How long the token of a machine lasts. */ readonly tokenDays: number; readonly users: readonly { readonly name: string }[]; /** Services that let users in and say what they may spend. */ readonly hosts?: readonly Host[] };
 }
 /** The files of the skills by their path below `skills/`. They are read once, so that what is uploaded is what was shown. */
 export type Files = ReadonlyMap<string, { readonly data: Uint8Array; readonly sha256: string }>;
@@ -46,6 +47,22 @@ function text(value: unknown, where: string, form: RegExp): string {
   return value;
 }
 
+/** Part of the names of objects, where `/` and `~` separate. */
+const USER = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+function checkHosts(value: unknown, known: readonly string[]): Host[] {
+  if (!Array.isArray(value) || value.length === 0) throw new Error("`access.hosts` is a list. Leave it out if there is none");
+  const hosts = value.map((one) => {
+    const { name, keys, users } = fields(one, "A host", ["name", "keys", "users"]);
+    if (!Array.isArray(keys) || keys.length < 1 || keys.length > 2) throw new Error("A host has one key, or two while they are changed");
+    if (!Array.isArray(users) || users.length === 0) throw new Error("A host has at least one user");
+    for (const user of users) if (!known.includes(user)) throw new Error(`The user ${JSON.stringify(user)} of a host is not in \`access.users\``);
+    // 32 bytes: 43 characters, of which the last has two bits that must be 0.
+    return { name: text(name, "The name of a host", USER), keys: keys.map((key) => text(key, "The Ed25519 public key of a host", /^[\w-]{42}[AEIMQUYcgkosw048]$/)), users: users as string[] };
+  });
+  if (new Set(hosts.map((h) => h.name)).size !== hosts.length) throw new Error("Two hosts have the same name");
+  return hosts;
+}
+
 export function checkSettings(value: unknown): Settings {
   const all = fields(value, "skymote.jsonc", ["name", "model", "budgets", "access"], ["cloudflare", "sandbox"]);
   const cloudflare = fields(all["cloudflare"] ?? {}, "`cloudflare`", [], ["profile"]);
@@ -54,17 +71,17 @@ export function checkSettings(value: unknown): Settings {
   checkBudgets(all["budgets"]);
   for (const budget of all["budgets"] as unknown[]) fields(budget, "A budget", ["window", "usd"]);
   const sandbox = all["sandbox"] === undefined ? undefined : fields(all["sandbox"], "`sandbox`", ["vpcService", "audience"]);
-  const { users, tokenDays = 90 } = fields(all["access"], "`access`", ["users"], ["tokenDays"]);
+  const { users, tokenDays = 90, hosts } = fields(all["access"], "`access`", ["users"], ["tokenDays", "hosts"]);
   if (typeof tokenDays !== "number" || !Number.isInteger(tokenDays) || tokenDays < 1 || tokenDays > 3650) throw new Error("`access.tokenDays` is a whole number from 1 to 3650");
   if (!Array.isArray(users) || users.length !== 1) throw new Error("`access.users` has exactly one user for now");
+  const named = users.map((user) => ({ name: text(fields(user, "A user", ["name"])["name"], "The name of a user", USER) }));
   return {
     name: text(all["name"], "`name`", /^[a-z][a-z0-9-]{0,39}$/),
     cloudflare: cloudflare["profile"] === undefined ? {} : { profile: text(cloudflare["profile"], "`cloudflare.profile`", /^[\w.-]+$/) },
     model: { id: text(model["id"], "`model.id`", /^@\S+$/), price: checkPrice(model["price"]) },
     budgets: all["budgets"] as Budget[],
     ...(sandbox ? { sandbox: { vpcService: text(sandbox["vpcService"], "`sandbox.vpcService`", /^[0-9a-f-]{36}$/), audience: text(sandbox["audience"], "`sandbox.audience`", /^[\w.:/-]+$/) } } : {}),
-    // It becomes part of the names of objects, where `/` and later `~` separate.
-    access: { tokenDays, users: users.map((user) => ({ name: text(fields(user, "A user", ["name"])["name"], "The name of a user", /^[a-z0-9][a-z0-9_-]{0,31}$/) })) },
+    access: { tokenDays, users: named, ...(hosts === undefined ? {} : { hosts: checkHosts(hosts, named.map((u) => u.name)) }) },
   };
 }
 

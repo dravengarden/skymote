@@ -1,9 +1,12 @@
 import { DurableObject } from "cloudflare:workers";
 import type { ContentBlock, InitializeResponse, ListSessionsResponse, SessionUpdate } from "@agentclientprotocol/sdk/experimental/v2";
 import { withDeadline } from "@skymote/sandbox";
-import { still } from "../access.ts";
+import { still, type Holder } from "../access.ts";
+import { budgetMeta } from "../budget.ts";
 import type { Env } from "../env.ts";
+import { scopeOf, verify } from "../host.ts";
 import type { SessionInfo } from "../sessions.ts";
+import { treasuryOf } from "../treasury.ts";
 
 /** Sandboxes have directories of their own, so a session has only this one. */
 const CWD = "/";
@@ -20,7 +23,7 @@ const NO_ACCESS = 4401;
 
 type Params = Record<string, unknown>;
 /** What is remembered while the object sleeps. It is gone with the socket, so nothing has to be cleaned up. */
-type Memory = { machine: string; ready: boolean; open: string[] };
+type Memory = { holder?: Holder; ready: boolean; open: string[] };
 
 class Refusal extends Error {
   readonly code: number; readonly data?: unknown;
@@ -30,12 +33,16 @@ const invalid = (message: string) => new Refusal(-32602, message);
 const unknownSession = (sessionId: string) => new Refusal(-32002, "There is no such session", { sessionId });
 
 const PIN = "_skymote/pin";
+/** A host's client gives a newer token before the old one ends. */
+const AUTHORIZE = "_skymote/authorize";
+/** In `replayFrom`: everything after an entry, whose number was in `_meta["skymote/entry"]` of an update. Some of what came before is repeated. */
+const AFTER = "_skymote/after";
 const greeting: InitializeResponse = {
   protocolVersion: VERSION, info: { name: "skymote", title: "Skymote", version: "0.1.0" },
   capabilities: {
     auth: { status: {} },
     // `keepsPrompts`: an `idempotencyKey` is known as long as the session exists, also for a prompt that still waits.
-    session: { prompt: {}, delete: {}, title: {}, _meta: { "skymote/keepsPrompts": true, [PIN]: true } },
+    session: { prompt: {}, delete: {}, title: {}, _meta: { "skymote/keepsPrompts": true, [PIN]: true, [AFTER]: true } },
   },
 };
 
@@ -61,11 +68,11 @@ export class Connection extends DurableObject<Env> {
   #trusted = -Infinity;
   #checks: Promise<unknown> = Promise.resolve();
 
-  /** Only the Worker calls this, after it checked who it is. The name of the object says which user, the header which machine. */
+  /** Only the Worker calls this, after it checked who it is. The name of the object says whose objects it may use, the header by what right. */
   override async fetch(request: Request): Promise<Response> {
     const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
     this.ctx.acceptWebSocket(server);
-    server.serializeAttachment({ machine: request.headers.get("skymote-machine") ?? "", ready: false, open: [] } satisfies Memory);
+    server.serializeAttachment({ holder: JSON.parse(request.headers.get("skymote-holder")!) as Holder, ready: false, open: [] } satisfies Memory);
     this.#trusted = Date.now();
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -108,11 +115,11 @@ export class Connection extends DurableObject<Env> {
   #allowed(socket: WebSocket): Promise<boolean> {
     const result = this.#checks.then(async () => {
       if (socket.readyState !== WebSocket.OPEN) return false;
-      const { machine } = this.#memory(socket);
-      if (!machine) { socket.close(1012, "Skymote was updated"); return false; } // from before machines had tokens
+      const { holder } = this.#memory(socket);
+      if (!holder) { socket.close(1012, "Skymote was updated"); return false; } // the socket is from before this was kept
       try {
-        if (await still(this.env, this.#user, machine)) { this.#trusted = Date.now(); return true; }
-        socket.close(NO_ACCESS, "This machine has no access");
+        if (await still(this.env, this.#user, holder)) { this.#trusted = Date.now(); return true; }
+        socket.close(NO_ACCESS, "The access has ended");
       } catch (error) { console.error("access", error); socket.close(1013, "It is not known who has access"); }
       return false;
     });
@@ -121,7 +128,8 @@ export class Connection extends DurableObject<Env> {
   }
 
   /** Whether something may be sent to it now. */
-  async #trusts(socket: WebSocket) { return Date.now() - this.#trusted < this.recheckMs || await this.#allowed(socket); }
+  /** The end of a host's token is known here, so it counts at once. */
+  async #trusts(socket: WebSocket) { const { holder } = this.#memory(socket); return holder && "machine" in holder && Date.now() - this.#trusted < this.recheckMs || await this.#allowed(socket); }
 
   /** The work before it can have taken long, so access may have ended meanwhile. */
   async #reply(socket: WebSocket, message: object) { if (await this.#trusts(socket)) this.#send(socket, message); }
@@ -174,7 +182,8 @@ export class Connection extends DurableObject<Env> {
     if (!this.#memory(socket).ready) throw new Refusal(-32600, "The first request is `initialize`");
     const sessionId = () => { const id = params["sessionId"]; if (typeof id !== "string") throw invalid("`sessionId` is missing"); return id; };
     switch (method) {
-      case "auth/status": return { state: "authenticated", accounts: [{ label: this.#user, active: true }] };
+      case "auth/status": { const { holder } = this.#memory(socket); return { state: "authenticated", accounts: [{ label: holder && "grant" in holder ? holder.grant.user : this.#user, active: true }] }; }
+      case AUTHORIZE: return this.#authorize(socket, params["token"]);
       case "session/list": return this.#list(params);
       case "session/new": return this.#new(socket, params);
       case "session/resume": return this.#resume(socket, sessionId(), params);
@@ -191,6 +200,18 @@ export class Connection extends DurableObject<Env> {
     }
   }
 
+  /** Only for the same session of the same host and user. The allowance in it counts, too. */
+  async #authorize(socket: WebSocket, token: unknown) {
+    const { holder } = this.#memory(socket);
+    if (!holder || !("grant" in holder)) throw new Refusal(-32601, "Only the client of a host can do this");
+    const next = typeof token === "string" ? await verify(token, this.env.HOSTS, holder.grant.audience) : undefined;
+    if (!next || scopeOf(next.grant) !== this.#user) throw invalid("This token is not valid for this session");
+    const spending = await treasuryOf(this.env).allow(this.#user, next.allowance.rev, next.allowance.spend);
+    const now = this.#memory(socket).holder; // another one may have come in between
+    if (now && "grant" in now && next.grant.until > now.grant.until) this.#remember(socket, { holder: { grant: next.grant } });
+    return { _meta: { "skymote/spending": spending } };
+  }
+
   async #list(params: Params): Promise<ListSessionsResponse> {
     const { cwd, cursor } = params;
     if (cwd != null && !isAbsolute(cwd)) throw invalid("`cwd` is not an absolute path");
@@ -204,7 +225,7 @@ export class Connection extends DurableObject<Env> {
     place(params);
     return this.#room(socket, async (taken) => {
       const { id } = await this.#directory.create();
-      try { await this.#watch(socket, id, false, taken); } catch (error) { await this.#directory.delete(id); throw error; }
+      try { await this.#watch(socket, id, undefined, taken); } catch (error) { await this.#directory.delete(id); throw error; }
       return { sessionId: id };
     });
   }
@@ -212,21 +233,23 @@ export class Connection extends DurableObject<Env> {
   async #resume(socket: WebSocket, id: string, params: Params) {
     place(params);
     const from = params["replayFrom"] as Params | null | undefined;
-    if (from != null && from["type"] !== "start") throw invalid("Skymote can replay only from the start");
+    const entry = from?.["type"] === AFTER ? from["entry"] : 0;
+    if (from != null && from["type"] !== "start" && from["type"] !== AFTER) throw invalid(`Skymote can replay from \`start\` or \`${AFTER}\``);
+    if (typeof entry !== "number" || !Number.isSafeInteger(entry) || entry < 0) throw invalid("`entry` is not the number of an entry");
     const info = await this.#existing(id);
-    const watch = (taken?: () => void) => this.#watch(socket, id, from != null, taken);
+    const watch = (taken?: () => void) => this.#watch(socket, id, from == null ? undefined : entry, taken);
     await (this.#memory(socket).open.includes(id) ? watch() : this.#room(socket, watch));
     await this.deliver(id, [{ sessionUpdate: "session_info_update", title: info.title || null, updatedAt: time(info) }]);
     return {};
   }
 
   /** From now on the session's updates go to this connection. */
-  #watch(socket: WebSocket, id: string, replay: boolean, taken = () => {}) {
+  #watch(socket: WebSocket, id: string, after: number | undefined, taken = () => {}) {
     return this.#inTurn(id, async () => {
       const { open } = this.#memory(socket);
       if (!open.includes(id)) this.#remember(socket, { open: [...open, id] });
       taken();
-      try { if (!(await this.#session(id).subscribe(this.ctx.id.name!, replay))) throw unknownSession(id); } catch (error) { this.#forget(socket, id); throw error; }
+      try { if (!(await this.#session(id).subscribe(this.ctx.id.name!, after))) throw unknownSession(id); } catch (error) { this.#forget(socket, id); throw error; }
     });
   }
 
@@ -241,7 +264,7 @@ export class Connection extends DurableObject<Env> {
         const result = await this.#session(id).insert(text, { key, client: this.ctx.id.name!, stopped: this.#stops.get(id) !== stops, ...(blocks ? { blocks } : {}) });
         if ("unwatched" in result) throw new Lost(); // it would not see the answer
         if ("messageId" in result) return result;
-        throw "refused" in result ? new Refusal(-32603, result.refused) : new Refusal(-32800, "The prompt was cancelled");
+        throw "refused" in result ? new Refusal(-32603, result.refused, result.budget && { _meta: budgetMeta(result.budget) }) : new Refusal(-32800, "The prompt was cancelled");
       } catch (error) {
         // The session may have restarted. The key makes it safe to ask again.
         if (error instanceof Refusal || error instanceof Lost) throw error;

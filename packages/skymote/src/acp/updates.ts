@@ -25,7 +25,7 @@ export class Transcript {
   /** Calls without a result, by the model's own ID, which need not be unique in a conversation. */
   readonly #open = new Map<string, Call>();
 
-  of(records: readonly EntryRecord[]): SessionUpdate[] { return records.flatMap((r) => (r.model ?? []).flatMap((m) => this.#message(r, m))); }
+  of(records: readonly EntryRecord[]): SessionUpdate[] { return records.flatMap((r) => (r.model ?? []).flatMap((m) => this.#message(r, m)).map((u) => ({ ...u, _meta: { "skymote/entry": Number(r.id) } }))); }
 
   #message(record: EntryRecord, m: NonNullable<EntryRecord["model"]>[number]): SessionUpdate[] {
     const messageId = messageOf(Number(record.id));
@@ -102,6 +102,8 @@ export interface Source {
   readonly view: ConversationView | undefined;
   /** What the session does. The version changes with it. */
   readonly state: State;
+  /** What the session has cost so far. The version changes with it; 0 is nothing. */
+  readonly cost?: { readonly version: number; readonly update: SessionUpdate } | undefined;
 }
 
 /**
@@ -111,7 +113,7 @@ export interface Source {
 export class Feed {
   readonly #source: Source; #transcript = new Transcript();
   #last: number; #behind: boolean; #known: boolean; #replay: boolean;
-  #state: number | undefined; #partial = { id: "", thought: "", text: "" }; #steps = "";
+  #state: number | undefined; #partial = { id: "", thought: "", text: "" }; #steps = ""; #cost = 0;
 
   /** `last` is the newest entry the client has. With `replay` it is told when it has everything. If it is `behind`, no call was open at `last`. */
   constructor(source: Source, last: number, options: { replay?: boolean; behind?: boolean } = {}) {
@@ -129,21 +131,27 @@ export class Feed {
         if (!more && this.#replay) {
           this.#replay = false;
           if (this.#source.state.update.state === "idle") updates.push(...this.#transcript.abandon());
-          updates.push({ sessionUpdate: "replay_complete" }, ...this.#newState());
+          updates.push({ sessionUpdate: "replay_complete" }, ...this.#newState(), ...this.#newCost());
         }
         if (updates.length) return updates;
         continue;
       }
       const { view } = this.#source;
       if (view && Number(view.before ?? 0) > this.#last) { this.#behind = true; continue; } // it was too slow for the window
-      return [...(view ? this.#live(view) : []), ...this.#newState()];
+      return [...(view ? this.#live(view) : []), ...this.#newCost(), ...this.#newState()];
     }
   }
 
   /** The client may have missed the last updates. What an entry says can be repeated, a piece of text cannot. */
-  repeat(last = this.#last) { this.#last = Math.min(this.#last, last); this.#partial = { id: "", thought: "", text: "" }; this.#steps = ""; this.#state = undefined; }
+  repeat(last = this.#last) { this.#last = Math.min(this.#last, last); this.#partial = { id: "", thought: "", text: "" }; this.#steps = ""; this.#state = undefined; this.#cost = 0; }
   get replaying() { return this.#replay; }
 
+  #newCost(): SessionUpdate[] {
+    const cost = this.#source.cost;
+    if (!cost || cost.version === this.#cost) return [];
+    this.#cost = cost.version;
+    return [cost.update];
+  }
   #newState(): SessionUpdate[] {
     const { version, update, stopped } = this.#source.state, known = this.#state;
     if (version === known) return [];

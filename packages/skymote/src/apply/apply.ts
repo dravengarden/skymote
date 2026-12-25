@@ -35,7 +35,7 @@ function workers(root: string, { settings, instructions }: Directory): { main: W
   return {
     script: { ...load("script-worker"), name: `${name}-script` },
     main: { ...load("skymote"), name,
-      vars: { OWNER: access.users[0]!.name, MODEL: model.id, PRICE: model.price, BUDGETS: budgets, TOKEN_DAYS: access.tokenDays },
+      vars: { OWNER: access.users[0]!.name, MODEL: model.id, PRICE: model.price, BUDGETS: budgets, TOKEN_DAYS: access.tokenDays, ...(access.hosts ? { HOSTS: access.hosts } : {}) },
       r2_buckets: [{ binding: "SKILLS", bucket_name: `${name}-skills` }],
       // Only this Worker's identity is accepted by the runner at the other end.
       ...(sandbox ? { vpc_services: [{ binding: "HAWK", service_id: sandbox.vpcService }], oidc_tokens: [{ binding: "HAWK_TOKEN", audience: sandbox.audience }] } : {}),
@@ -125,7 +125,7 @@ export async function apply(at: string, root: string, connect: (directory: Direc
   const wanted = expected(config), found = live ? present(live) : new Map<string, string>();
   wanted.delete("RELEASE"); found.delete("RELEASE");
   const changes: Change[] = [
-    ...compare(found, wanted, { access: ["OWNER", "TOKEN_DAYS"] }),
+    ...compare(found, wanted, { access: ["OWNER", "TOKEN_DAYS", "HOSTS"] }),
     ...compare(live ? runtimeOf(live.runtime) : new Map(), runtimeOf(configs.main)),
     ...compare(new Map(Object.entries(before?.skills ?? {})), new Map(Object.entries(manifest.skills)), { prefix: "skills/", values: false }),
     ...(before?.instructions === manifest.instructions ? [] : before || directory.instructions ? [{ what: "instructions.md", access: false, from: true, to: true }] : []),

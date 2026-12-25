@@ -14,20 +14,21 @@ import { r2, type SkillSource } from "agents/skills";
 import type { ContentBlock, SessionUpdate, StateUpdate } from "@agentclientprotocol/sdk/experimental/v2";
 import { Subscribers } from "./acp/subscribers.ts";
 import { messageOf, PROMPT_ENTRY, type Source, type State } from "./acp/updates.ts";
-import { checkPrice } from "./budget.ts";
+import { budgetMeta, checkPrice, type Figures, type Refused } from "./budget.ts";
 import type { Env } from "./env.ts";
 import { entriesOf, type End, type Entry } from "./events.ts";
 import { metered, mostOf } from "./meter.ts";
 import { INSTRUCTIONS, ROLE, skillsSection } from "./prompt.ts";
 import { limitScript } from "./script-options.ts";
 import { DIRECTORY_LIMITS } from "./sessions.ts";
+import { treasuryOf } from "./treasury.ts";
 import { sandboxExtension } from "./tools.ts";
 
 const MB = 1024 * 1024;
-export const SESSION_LIMITS = { scriptMs: 60 * 60_000, scriptOutputTokens: 10_000, turns: 50, promptChars: 200_000, warnBytes: 500 * MB, maxBytes: 1024 * MB, skillMs: 30_000, abortMs: 30_000 };
-export type PromptResult = { readonly operationId: string; readonly warning?: string } | { readonly refused: string };
+export const SESSION_LIMITS = { scriptMs: 60 * 60_000, scriptOutputTokens: 10_000, turns: 50, promptChars: 200_000, warnBytes: 500 * MB, maxBytes: 1024 * MB, skillMs: 30_000, abortMs: 30_000, signMs: 5 * 60_000 };
+export type PromptResult = { readonly operationId: string; readonly warning?: string } | { readonly refused: string; readonly budget?: Refused["budget"] };
 /** Where a prompt of an ACP client went. */
-export type Insertion = { readonly messageId: string } | { readonly refused: string } | { readonly cancelled: true } | { readonly unwatched: true };
+export type Insertion = { readonly messageId: string } | { readonly refused: string; readonly budget?: Refused["budget"] } | { readonly cancelled: true } | { readonly unwatched: true };
 type PromptOptions = { operationId: string; steer?: boolean; instructions?: string; blocks?: ContentBlock[] };
 const FULL = "This session is full. Start a new one.", NO_TIME = "This session has no active time left today, or it was deleted";
 
@@ -66,13 +67,22 @@ export class Session extends DurableObject<Env> {
   /** Resolved at the next change of the conversation or of what the session does. */
   #change = Promise.withResolvers<void>();
   #view: ConversationView | undefined;
+  /** Whose limit stopped this run. */
+  #broke: Refused["budget"] | undefined;
+  /** What was told last about the cost. */
+  #cost: Source["cost"];
   #state: State = { version: 0, update: { state: "idle" } };
 
   protected readonly harness = new PiHarness({
     harness: async ({ storage, context, instrument }) => {
       const models = createModels();
       models.setProvider(metered(this.provider(), () => checkPrice(this.env.PRICE), {
-        reserve: (micros) => this.#directory().reserve(micros), settle: (hour, reserved, actual) => this.#directory().settle(hour, reserved, actual) }));
+        reserve: async (micros) => {
+          const reservation = await treasuryOf(this.env).reserve(this.#user(), micros);
+          if ("refused" in reservation) this.#broke = reservation.budget; else this.#costs(micros, reservation.figures);
+          return reservation;
+        },
+        settle: async (hour, reserved, actual) => { this.#costs(actual - reserved, await treasuryOf(this.env).settle(this.#user(), hour, reserved, actual) ?? undefined); this.#tellCosts(); } }));
       const { registry, codemode } = await this.#registry();
       this.#codemode = codemode;
       return Harness.open(storage, instrument({ models, registry, settings: { toolExecution: "sequential", afterFailedRun: "continue" } }), context);
@@ -90,6 +100,7 @@ export class Session extends DurableObject<Env> {
     return {
       get view() { return session.#view; },
       get state() { return session.#state; },
+      get cost() { return session.#cost ?? session.#tellCosts(); },
       page: async (after: number) => {
         const page = await session.harness.session().entries({ order: "ascending", minEntryId: (after + 1) as never }, 50);
         return { records: page.items, more: page.items.length === 50 };
@@ -116,6 +127,19 @@ export class Session extends DurableObject<Env> {
     return (this.#sandboxes ??= new Sandboxes({ store: this.ctx.storage, pools: this.pools(), principal: this.#user() }));
   }
 
+  /** Counted in the same way as in `Treasury`: what a request can cost at most stays, unless its real cost becomes known. */
+  #costs(micros: number, figures: Figures | undefined) {
+    const kv = this.ctx.storage.kv, before = kv.get<{ micros: number }>("cost")?.micros ?? 0;
+    if (!this.#erasing) kv.put("cost", { micros: before + micros, ...(figures ? { figures } : {}) });
+  }
+  #tellCosts(): Source["cost"] {
+    const cost = this.ctx.storage.kv.get<{ micros: number; figures?: Figures }>("cost");
+    if (!cost) return undefined;
+    const update = { sessionUpdate: "usage_update" as const, cost: { amount: cost.micros / 1e6, currency: "USD" }, ...(cost.figures ? { _meta: { "skymote/spending": cost.figures } } : {}) };
+    if (JSON.stringify(update) !== JSON.stringify(this.#cost?.update)) { this.#cost = { version: (this.#cost?.version ?? 0) + 1, update }; this.#changed(); }
+    return this.#cost;
+  }
+
   // Calls from the Worker, which has checked that the session exists.
 
   prompt(text: string, options: PromptOptions): Promise<PromptResult> { return this.#inOrder(() => this.#admit(text, options)); }
@@ -125,8 +149,8 @@ export class Session extends DurableObject<Env> {
     if (bytes > this.limits.maxBytes) return { refused: FULL };
     // Asked before anything is written, so that a late prompt cannot bring a deleted session back.
     if (this.#erasing || this.#timeUp || (await this.#directory().allowance(this.#id())) <= 0) return { refused: NO_TIME };
-    const broke = await this.#directory().overBudget(mostOf(checkPrice(this.env.PRICE), text));
-    if (broke !== null) return { refused: broke };
+    const broke = await treasuryOf(this.env).refusal(this.#user(), mostOf(checkPrice(this.env.PRICE), text));
+    if (broke !== null) return broke;
     const kv = this.ctx.storage.kv, named = kv.get("begun") ? undefined : await this.#directory().begin(this.#id(), (text.trim().split("\n")[0] ?? "").slice(0, 80));
     if (named === null) return { refused: NO_TIME };
     await this.#open(options.instructions);
@@ -164,12 +188,23 @@ export class Session extends DurableObject<Env> {
 
   // Calls from an ACP connection. It checked that the session exists before it subscribed.
 
-  /** Tell this client everything from now on, after the whole history if it wants that. `false` if it is gone. */
-  async subscribe(client: string, replay: boolean): Promise<boolean> {
+  /** Tell this client everything from now on, after the history behind the entry `after` if it wants that. `false` if it is gone. */
+  async subscribe(client: string, after?: number): Promise<boolean> {
     if (this.#erasing) return false;
     await this.#open();
     await this.#jobs.ensureExpiry(DIRECTORY_LIMITS.unusedMs);
-    return this.#subscribers.add(client, replay ? 0 : await this.#newestEntry(), replay);
+    return this.#subscribers.add(client, after === undefined ? await this.#newestEntry() : await this.#before(after), after !== undefined);
+  }
+  /** The last place at or before an entry where no call was open: right before a prompt. What is repeated from there replaces itself. */
+  async #before(entry: number): Promise<number> {
+    for (let end = entry; end > 0; ) {
+      const { items } = await this.harness.session().entries({ maxEntryId: end as never }, 50); // the newest first
+      const prompt = items.find((e) => e.model?.some((m) => m.role === "user"));
+      if (prompt) return Number(prompt.id) - 1;
+      if (items.length < 50) break;
+      end = Number(items.at(-1)!.id) - 1;
+    }
+    return 0;
   }
   unsubscribe(client: string) { this.#subscribers.remove(client); }
 
@@ -318,9 +353,12 @@ export class Session extends DurableObject<Env> {
     this.#subscribers.restore(from);
     await this.#jobs.ensureTold(); // Pi's own job ends before this does
     let failure: RunFailure | undefined;
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined, sign: ReturnType<typeof setInterval> | undefined;
     let watch: Awaited<ReturnType<ReturnType<PiHarness["session"]>["watch"]>> | undefined;
+    this.#broke = undefined;
     try {
+      // A script can say nothing for an hour, and a client should not take that for the end.
+      sign = setInterval(() => { if (this.#state.update.state === "running") this.#becomes({ state: "running" }); }, this.limits.signMs);
       this.sandboxes.prepare(); // the model needs longer than the connection
       const allowance = (await this.#directory().allowance(this.#id())) - (Date.now() - since);
       timer = setTimeout(() => { this.#timeUp = true; void this.harness.abort().catch(() => {}); }, Math.max(0, allowance));
@@ -348,14 +386,15 @@ export class Session extends DurableObject<Env> {
         return false;
       })));
     } finally {
-      clearTimeout(timer);
+      clearTimeout(timer); clearInterval(sign);
       this.sandboxes.release();
       await watch?.stop();
     }
   }
   #end(failure: RunFailure | undefined): true {
-    const kv = this.ctx.storage.kv, stop = stopOf(failure, this.#timeUp, this.#view), update = { state: "idle", ...stop } as StateUpdate;
+    const kv = this.ctx.storage.kv, stop = stopOf(failure, this.#timeUp, this.#view), update = { state: "idle", ...stop, ...(this.#broke && stop.stopReason === "error" ? { _meta: budgetMeta(this.#broke) } : {}) } as StateUpdate;
     kv.put("ended", update); kv.put("lastEnd", { reason: stop.stopReason, ..."error" in stop ? { message: stop.error.message } : {} } satisfies End); kv.delete("activeSince");
+    this.#tellCosts();
     this.#becomes(update);
     this.#timeUp = false; // from here on the directory refuses, until there is time again
     return true;

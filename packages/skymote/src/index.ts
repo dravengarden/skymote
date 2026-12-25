@@ -4,6 +4,7 @@ export { Access } from "./access.ts";
 export { Connection } from "./acp/connection.ts";
 export { Directory } from "./directory.ts";
 export { Session } from "./session.ts";
+export { Treasury } from "./treasury.ts";
 
 export default {
   async fetch(request, env) {

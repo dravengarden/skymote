@@ -9,6 +9,7 @@ test("only the owner gets in, and unknown sessions do not exist", async () => {
   assert.deepEqual((await raw(`session/${id}/stored`)).tables, []);
 });
 test("the model is offered only codemode", async () => { assert.equal(await answer(await start("TOOLS")), '["codemode"]'); });
+test("the instructions of the deployment are in the prompt", async () => { assert.match(await answer(await start("PROMPT")), /Call the owner captain\./); });
 test("a script uses a skill and a sandbox", async () => {
   await raw("skill/greet", { "SKILL.md": "---\nname: greet\ndescription: How to greet.\n---\nSay AHOY.", "scripts/a.sh": "echo from the skill\n", "references/deep/b.md": "b" });
 

@@ -1,0 +1,112 @@
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
+import path from "node:path";
+import { checkBudgets, checkPrice, type Budget, type Price } from "../budget.ts";
+
+/** The settings of a deployment, as `skymote.jsonc` has them. */
+export interface Settings {
+  /** Of the Worker. The names of the script Worker and of the bucket begin with it. */
+  readonly name: string;
+  readonly cloudflare: { readonly profile?: string };
+  readonly model: { readonly id: string; readonly price: Price };
+  readonly budgets: readonly Budget[];
+  /** The runner on a machine, through Workers VPC. */
+  readonly sandbox?: { readonly vpcService: string; readonly audience: string };
+  readonly access: { readonly users: readonly { readonly name: string }[] };
+}
+/** What a skill's files are, by their path below `skills/`. */
+export type Files = ReadonlyMap<string, { readonly file: string; readonly sha256: string }>;
+export interface Directory { readonly settings: Settings; readonly instructions: string; readonly skills: Files }
+
+/** As much as `sandbox_install_skill` takes. */
+const MAX_SKILL_FILES = 100, MAX_SKILL_BYTES = 2 * 1024 * 1024;
+const MAX_INSTRUCTIONS = 20_000;
+
+export const sha256 = (data: string | Uint8Array) => createHash("sha256").update(data).digest("hex");
+/** JSON with sorted keys, so that equal values have equal texts. */
+export const canonical = (value: unknown): string => JSON.stringify(value, (_key, v: unknown) =>
+  v !== null && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v);
+
+/** JSON with comments and trailing commas. */
+export function parseJsonc(text: string): unknown {
+  const plain = text.replace(/"(?:\\.|[^"\\])*"|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (part) => (part.startsWith('"') ? part : " "));
+  return JSON.parse(plain.replace(/"(?:\\.|[^"\\])*"|,(?=\s*[}\]])/g, (part) => (part.startsWith('"') ? part : "")));
+}
+
+/** An object with these fields and no others. A misspelled setting must not be ignored. */
+function fields(value: unknown, where: string, required: readonly string[], optional: readonly string[] = []): Record<string, unknown> {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error(`${where} is not an object`);
+  for (const key of required) if (!(key in value)) throw new Error(`${where} has no \`${key}\``);
+  for (const key of Object.keys(value)) if (!required.includes(key) && !optional.includes(key)) throw new Error(`${where} has an unknown field \`${key}\``);
+  return value as Record<string, unknown>;
+}
+function text(value: unknown, where: string, form: RegExp): string {
+  if (typeof value !== "string" || !form.test(value)) throw new Error(`${where} is not valid: ${JSON.stringify(value)}`);
+  return value;
+}
+
+export function checkSettings(value: unknown): Settings {
+  const all = fields(value, "skymote.jsonc", ["name", "model", "budgets", "access"], ["cloudflare", "sandbox"]);
+  const cloudflare = fields(all["cloudflare"] ?? {}, "`cloudflare`", [], ["profile"]);
+  const model = fields(all["model"], "`model`", ["id", "price"]);
+  fields(model["price"], "`model.price`", ["input", "cached", "output"]);
+  checkBudgets(all["budgets"]);
+  for (const budget of all["budgets"] as unknown[]) fields(budget, "A budget", ["window", "usd"]);
+  const sandbox = all["sandbox"] === undefined ? undefined : fields(all["sandbox"], "`sandbox`", ["vpcService", "audience"]);
+  const users = fields(all["access"], "`access`", ["users"])["users"];
+  if (!Array.isArray(users) || users.length !== 1) throw new Error("`access.users` has exactly one user for now");
+  return {
+    name: text(all["name"], "`name`", /^[a-z][a-z0-9-]{0,39}$/),
+    cloudflare: cloudflare["profile"] === undefined ? {} : { profile: text(cloudflare["profile"], "`cloudflare.profile`", /^[\w.-]+$/) },
+    model: { id: text(model["id"], "`model.id`", /^@\S+$/), price: checkPrice(model["price"]) },
+    budgets: all["budgets"] as Budget[],
+    ...(sandbox ? { sandbox: { vpcService: text(sandbox["vpcService"], "`sandbox.vpcService`", /^[0-9a-f-]{36}$/), audience: text(sandbox["audience"], "`sandbox.audience`", /^[\w.:/-]+$/) } } : {}),
+    // It becomes part of the names of objects, where `/` and later `~` separate.
+    access: { users: users.map((user) => ({ name: text(fields(user, "A user", ["name"])["name"], "The name of a user", /^[a-z0-9][a-z0-9_-]{0,31}$/) })) },
+  };
+}
+
+/** All files below a directory. Links could lead out of it, and hidden files are often secrets, so neither is taken. */
+function walk(root: string, below = ""): string[] {
+  return readdirSync(path.join(root, below), { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1)).flatMap((entry) => {
+    const at = below ? `${below}/${entry.name}` : entry.name;
+    if (entry.name.startsWith(".")) throw new Error(`skills/${at} is hidden. Remove it`);
+    if (/[^\w.@+ -]/.test(entry.name)) throw new Error(`skills/${at} has unusual characters in its name`);
+    if (entry.isDirectory()) return walk(root, at);
+    if (!entry.isFile()) throw new Error(`skills/${at} is not a normal file`);
+    return [at];
+  });
+}
+function readSkills(root: string): Files {
+  const files = new Map<string, { file: string; sha256: string }>();
+  if (!existsSync(root)) return files;
+  if (!lstatSync(root).isDirectory()) throw new Error("skills is not a directory");
+  const size = new Map<string, { files: number; bytes: number }>();
+  for (const at of walk(root)) {
+    const [skill, ...rest] = at.split("/") as [string, ...string[]];
+    if (!rest.length) throw new Error(`skills/${at} belongs to no skill. A skill is a directory with a SKILL.md`);
+    const file = path.join(root, at), data = readFileSync(file), so = size.get(skill) ?? { files: 0, bytes: 0 };
+    size.set(skill, { files: so.files + 1, bytes: so.bytes + data.length });
+    files.set(at, { file, sha256: sha256(data) });
+  }
+  for (const [skill, { files: count, bytes }] of size) {
+    if (!files.has(`${skill}/SKILL.md`)) throw new Error(`skills/${skill} has no SKILL.md`);
+    if (count > MAX_SKILL_FILES || bytes > MAX_SKILL_BYTES) throw new Error(`skills/${skill} has more than ${MAX_SKILL_FILES} files or 2 MiB`);
+    const head = /^---\r?\n([\s\S]*?)\r?\n---/.exec(readFileSync(path.join(root, skill, "SKILL.md"), "utf8"))?.[1] ?? "";
+    if (/^name:\s*["']?([^"'\r\n]*?)["']?\s*$/m.exec(head)?.[1] !== skill || !/^description:\s*\S/m.test(head)) throw new Error(`skills/${skill}/SKILL.md must begin with \`name: ${skill}\` and a \`description\` between two lines \`---\``);
+  }
+  return files;
+}
+
+/** Read and check everything, before anything is changed anywhere. */
+export function readDirectory(root: string): Directory {
+  const known = ["skymote.jsonc", "instructions.md", "skills"], settings = path.join(root, "skymote.jsonc");
+  if (!existsSync(settings)) throw new Error(`${root} has no skymote.jsonc`);
+  // A README and the like do no harm. Something that looks like a setting must not be ignored silently.
+  for (const name of readdirSync(root)) if (!known.includes(name) && !/^(README|AGENTS|CLAUDE)\.md$|^\./.test(name)) throw new Error(`${name} is not part of a Skymote directory`);
+  let value: unknown;
+  try { value = parseJsonc(readFileSync(settings, "utf8")); } catch (error) { throw new Error(`skymote.jsonc is not valid JSON: ${(error as Error).message}`); }
+  const instructions = path.join(root, "instructions.md"), said = existsSync(instructions) ? readFileSync(instructions, "utf8").trim() : "";
+  if (said.length > MAX_INSTRUCTIONS) throw new Error(`instructions.md has more than ${MAX_INSTRUCTIONS} characters`);
+  return { settings: checkSettings(value), instructions: said, skills: readSkills(path.join(root, "skills")) };
+}

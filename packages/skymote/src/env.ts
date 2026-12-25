@@ -21,6 +21,8 @@ export interface Env {
   readonly PRICE: Price;
   readonly BUDGETS: Budget[];
   readonly OWNER: string;
+  /** The release that `skymote apply` deployed. Its skills are in the bucket below `releases/<release>/skills/`. */
+  readonly RELEASE?: string;
   /** Secret. Whoever has it is the owner. */
   readonly OWNER_TOKEN: string;
 }

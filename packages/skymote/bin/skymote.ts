@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readFileSync } from "node:fs"; import { homedir } from "node:os"; import path from "node:path"; import { parseArgs } from "node:util";
+import { readFileSync } from "node:fs"; import { createInterface } from "node:readline/promises"; import { homedir } from "node:os"; import path from "node:path"; import { parseArgs } from "node:util";
 import type { Entry, SessionEvent } from "../src/events.ts";
 import type { Use } from "../src/budget.ts";
 import type { SessionInfo } from "../src/sessions.ts";
@@ -8,13 +8,16 @@ const USAGE = `skymote "<prompt>"              start a session
 skymote -s <id> "<prompt>"      continue one
 skymote list | show <id> | stop <id> | pin <id> | unpin <id> | rm <id>
 skymote usage                   what the model cost, and the budgets
+skymote apply <directory>       deploy what the directory says, after showing it
+                                --dry-run, --yes, --allow-access-change, --secrets-file <file>
 <id> may be shortened. -v also prints scripts and their output.
 Address and token: SKYMOTE_URL and SKYMOTE_TOKEN, or the files url and token in ~/.config/skymote.`;
 const setting = (name: string) => {
   const value = process.env[`SKYMOTE_${name.toUpperCase()}`]; if (value) return value;
   try { return readFileSync(path.join(process.env["XDG_CONFIG_HOME"] ?? path.join(homedir(), ".config"), "skymote", name), "utf8").trim(); } catch { throw new Error(`No ${name} is set.\n${USAGE}`); }
 };
-const { values, positionals } = parseArgs({ allowPositionals: true, options: { session: { type: "string", short: "s" }, verbose: { type: "boolean", short: "v" }, help: { type: "boolean", short: "h" } } });
+const { values, positionals } = parseArgs({ allowPositionals: true, options: { session: { type: "string", short: "s" }, verbose: { type: "boolean", short: "v" }, help: { type: "boolean", short: "h" },
+  "dry-run": { type: "boolean" }, yes: { type: "boolean" }, "allow-access-change": { type: "boolean" }, "secrets-file": { type: "string" } } });
 
 async function api<T>(method: string, at: string, body?: unknown): Promise<T> {
   const response = await fetch(setting("url") + at, { method, headers: { authorization: `Bearer ${setting("token")}` }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
@@ -55,10 +58,23 @@ async function follow(id: string, last: number) {
   throw new Error("The connection was lost. The session goes on; see `skymote show`.");
 }
 
+async function deploy(directory: string) {
+  // Only here, so that the other commands start without it.
+  const [{ apply }, { Wrangler }] = await Promise.all([import("../src/apply/apply.ts"), import("../src/apply/cloud.ts")]), root = path.resolve(import.meta.dirname, "../../..");
+  const ask = async (question: string) => {
+    if (!process.stdin.isTTY) return undefined;
+    const line = createInterface({ input: process.stdin, output: process.stdout });
+    try { return /^y(es)?$/i.test((await line.question(`${question} [y/N] `)).trim()); } finally { line.close(); }
+  };
+  await apply(directory, root, ({ settings }) => new Wrangler(root, settings.cloudflare.profile), { say: (text) => console.log(text), ask },
+    { dryRun: values["dry-run"] === true, yes: values.yes === true, allowAccessChange: values["allow-access-change"] === true, secretsFile: values["secrets-file"] });
+}
+
 try {
   const [command, arg] = positionals;
   if (values.help || !command) console.log(USAGE);
   else if (values.session) { const id = await find(values.session), before = await api<{ entries: Entry[] }>("GET", `/sessions/${id}`); await api("POST", `/sessions/${id}`, { text: positionals.join(" ") }); await follow(id, before.entries.at(-1)?.id ?? 0); }
+  else if (command === "apply" && positionals.length === 2) await deploy(arg!);
   else if (command === "list" && !arg) for (const s of (await api<{ sessions: SessionInfo[] }>("GET", "/sessions")).sessions) console.log(`${s.id.slice(0, 8)}  ${new Date(s.updatedAt).toISOString().slice(0, 16).replace("T", " ")}  ${s.pinned ? "*" : " "} ${s.title}`);
   else if (command === "usage" && !arg) for (const b of (await api<{ budgets: Use[] }>("GET", "/usage")).budgets) console.log(`${b.window.padStart(4)}  $${b.used.toFixed(4)} of $${b.usd.toFixed(2)}, $${Math.max(0, b.usd - b.used).toFixed(4)} left`);
   else if (command === "show" && positionals.length === 2) for (const e of (await api<{ entries: Entry[] }>("GET", `/sessions/${await find(arg)}`)).entries) { if (e.role === "user") console.log(`\n# ${e.text}\n`); else print(e); }

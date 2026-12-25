@@ -30,13 +30,35 @@ scripted model, including crashes.
 
 ## Deploy
 
-```bash
-npx wrangler deploy -c packages/script-worker/wrangler.jsonc --profile draven   # first, the other one binds to it
-npx wrangler deploy -c packages/skymote/wrangler.jsonc --profile draven
+A directory describes a deployment, and one command makes it true:
+
+```
+my-skymote/
+├── skymote.jsonc             # settings
+├── instructions.md           # optional, for the agent
+└── skills/<name>/SKILL.md    # optional, with other files beside it
 ```
 
-What may be spent on the model is set by `BUDGETS` in `packages/skymote/wrangler.jsonc`. Change `PRICE` together with `MODEL`.
+```jsonc
+{
+  "name": "skymote",                        // of the Worker; the script Worker and the bucket are named after it
+  "cloudflare": { "profile": "me" },        // optional: the profile of Wrangler
+  "model": { "id": "@cf/...", "price": { "input": 0.3, "cached": 0.006, "output": 1.2 } },   // dollars per million tokens
+  "budgets": [{ "window": "30d", "usd": 10 }],
+  "sandbox": { "vpcService": "...", "audience": "..." },   // optional: a runner behind Cloudflare Tunnel
+  "access": { "users": [{ "name": "me" }] }                 // exactly one for now
+}
+```
 
-A skill is a folder with a `SKILL.md` in the R2 bucket `skymote-skills`:
-`npx wrangler r2 object put skymote-skills/<name>/SKILL.md --file SKILL.md --remote --profile draven`. A session reads its
-skills when its object starts.
+```bash
+nix run github:dravengarden/skymote#skymote -- apply my-skymote --dry-run   # or packages/skymote/bin/skymote.ts
+```
+
+- It shows what differs from the live Worker and asks. `--yes` answers for everything except who has access; that needs
+  `--allow-access-change`, too.
+- The first time, `--secrets-file` names a JSON file with `OWNER_TOKEN`. Afterwards secrets are changed with `wrangler secret put`.
+- Skills go to `releases/<release>/` in the bucket, and the Worker is switched last. If anything fails before that, the
+  old release goes on; run it again. It deletes nothing.
+- To go back, apply the older directory. Never deploy `packages/*/wrangler.jsonc` directly: they are incomplete.
+- A new version of the script Worker gets a new name, so that running scripts can end on the old one. Still, deploy when no
+  session is busy: scripts that run during the switch can fail.

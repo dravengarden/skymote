@@ -263,8 +263,8 @@ Skills use the standard `SKILL.md` folders, stored in R2. The Agents SDK has a P
    sandbox and returns the directory. It counts as one call and takes at most 100 files and 2 MiB.
 
 The SDK returns the extension as a plain object. We keep its tools and replace its prompt section, which tells the
-model to call `activate_skill` directly. It reads its sources once at startup, so a changed skill needs a session
-restart.
+model to call `activate_skill` directly. It reads its sources once at startup. Skills belong to a release (section 12.1),
+so a session has the new ones after it restarted with that release.
 
 ## 7. System prompt
 
@@ -330,8 +330,8 @@ Rules that keep it there:
 
 ### 9.1 Budgets for the model
 
-`BUDGETS` in `wrangler.jsonc` lists sliding windows, for example `{ "window": "7d", "usd": 5 }`. All of them apply, to all
-sessions of a user together. `PRICE` holds the price of `MODEL`; the two must be changed together. Workers AI has no
+`budgets` in `skymote.jsonc` lists sliding windows, for example `{ "window": "7d", "usd": 5 }`. All of them apply, to all
+sessions of a user together. `model.price` holds the price of `model.id`; the two must be changed together. Workers AI has no
 spending limit of its own.
 
 - **Reserve, then settle.** A wrapper around the model provider sees every request, also retries and compaction. Before
@@ -361,7 +361,7 @@ deleting its whole database. Pi cannot delete a conversation inside a shared dat
 | Session object, `calls` | One row per sandbox call: script, call, sandbox, state, deadline, result code. It serves quota, recovery and audit | Twice: at the start and at the end |
 | Session object, `sandboxes` | Key, state, lifetime | When it changes |
 | Directory object, `sessions` | Id, title, state, last activity, size, active minutes | When a run starts or ends, not per message |
-| R2 | Skills | When they are deployed |
+| R2 | Skills and manifest of each release | By `skymote apply`, once |
 
 ### 10.2 No full scans
 
@@ -457,6 +457,22 @@ After a run that failed, prompts that wait still run (`afterFailedRun: "continue
 | `@skymote/script-worker` | The QuickJS Worker to deploy, with its limits |
 | `@skymote/sandbox-runner` | Provider for our runner |
 | `skymote-runner` | `runner/` and `nix/`: the runner, the program inside a sandbox, its kernel and image, a NixOS module |
+
+### 12.1 Deployment
+
+`skymote apply <directory>` deploys what a directory says. The README describes the use; the reasons are:
+
+- **The live Worker is the record.** Its variable `RELEASE` names the running release, and its bindings are compared directly, so a
+  change made in the dashboard is found. There is no second record that could be wrong.
+- **A release never changes.** Its name is the digest of the settings, instructions, skills and both built Workers. Its manifest is
+  uploaded last, so one without a manifest is incomplete. The deployment of the main Worker is the only switch.
+- **The script Worker is named by its content,** because a script cannot go on in another version. It is deployed only if that
+  name does not exist.
+- **The digest does not depend on the place.** Wrangler writes the way from the configuration to the source into the code; it is
+  left out of the digest. Otherwise every checkout would be another release.
+- **Access is confirmed separately,** and a secret that exists cannot be replaced by `apply`.
+- Two runs at once: the live version is checked again right before the switch. A small window remains, because Wrangler has no
+  conditional deployment.
 
 ## 13. Plan
 

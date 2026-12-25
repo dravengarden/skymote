@@ -7,7 +7,8 @@
   "workers_dev": true,
   "preview_urls": false,
   "limits": { "cpu_ms": 60000 },
-  "vars": { "OWNER_TOKEN": "test-token", "OWNER": "draven", "MODEL": "@cf/deepseek-ai/deepseek-v4.1-flash-1214",
+  "define": { "SKYMOTE_INSTRUCTIONS": "\"Call the owner captain.\"" },
+  "vars": { "RELEASE": "r1", "OWNER_TOKEN": "test-token", "OWNER": "draven", "MODEL": "@cf/deepseek-ai/deepseek-v4.1-flash-1214",
     "PRICE": { "input": 0.3, "cached": 0.006, "output": 1.2 }, "BUDGETS": [{ "window": "7d", "usd": 1000 }] },
   "r2_buckets": [{ "binding": "SKILLS", "bucket_name": "skymote-skills" }],
   "durable_objects": { "bindings": [

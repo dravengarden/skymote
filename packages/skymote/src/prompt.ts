@@ -14,3 +14,7 @@ Answer the user briefly, in their language. Say plainly if something failed or i
 export const skillsSection = (skills: readonly { name: string; description: string }[]) =>
   "A skill is a guide for one kind of task. If one matches, first run `return await tools.activate_skill({ name })` and follow it.\n" +
   skills.map((s) => `- ${s.name}: ${s.description}`).join("\n");
+
+declare const SKYMOTE_INSTRUCTIONS: string | undefined;
+/** `instructions.md` of the deployment. `skymote apply` puts it in here when it builds the Worker. */
+export const INSTRUCTIONS = typeof SKYMOTE_INSTRUCTIONS === "undefined" ? "" : SKYMOTE_INSTRUCTIONS;

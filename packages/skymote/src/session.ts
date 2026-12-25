@@ -18,7 +18,7 @@ import { checkPrice } from "./budget.ts";
 import type { Env } from "./env.ts";
 import { entriesOf, EventFeed, type Entry, type SessionEvent } from "./events.ts";
 import { metered, mostOf } from "./meter.ts";
-import { ROLE, skillsSection } from "./prompt.ts";
+import { INSTRUCTIONS, ROLE, skillsSection } from "./prompt.ts";
 import { limitScript } from "./script-options.ts";
 import { DIRECTORY_LIMITS } from "./sessions.ts";
 import { sandboxExtension } from "./tools.ts";
@@ -103,7 +103,7 @@ export class Session extends DurableObject<Env> {
   protected model(): PiModel { return this.#workersAI()(this.env.MODEL as never); }
   /** The only provider. The session puts the meter around it. */
   protected provider(): Provider { return this.#workersAI().provider; }
-  protected skillSources(): SkillSource[] { return [r2(this.env.SKILLS)]; }
+  protected skillSources(): SkillSource[] { return [r2(this.env.SKILLS, this.env.RELEASE === undefined ? {} : { prefix: `releases/${this.env.RELEASE}/skills/` })]; }
   protected pools(): Record<string, Pool> {
     const { HAWK, HAWK_TOKEN } = this.env;
     if (HAWK && HAWK_TOKEN) {
@@ -385,7 +385,7 @@ export class Session extends DurableObject<Env> {
     const tool = codemode.tools![0]!;
     registry.install({
       name: "skymote",
-      sections: [{ key: "role", tag: false, render: () => ROLE }],
+      sections: [{ key: "role", tag: false, render: () => ROLE }, ...(INSTRUCTIONS ? [{ key: "deployment", render: () => INSTRUCTIONS }] : [])],
       hooks: [hook(ToolTask, {
         beforeTool: (call) => call.name === tool.name && !call.parent
           ? { arguments: { ...call.arguments, code: limitScript(String(call.arguments["code"]), { timeoutMs: this.limits.scriptMs, outputTokens: this.limits.scriptOutputTokens }) } } : undefined,

@@ -1,0 +1,115 @@
+import assert from "node:assert/strict"; import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"; import { tmpdir } from "node:os"; import path from "node:path"; import { after, test } from "node:test";
+import { apply, type Options } from "../src/apply/apply.ts"; import type { Cloud, Live, WorkerConfig } from "../src/apply/cloud.ts"; import { canonical, parseJsonc, readDirectory, sha256 } from "../src/apply/directory.ts";
+
+const root = path.resolve(import.meta.dirname, "../../.."), base = mkdtempSync(path.join(process.env["TMPDIR"] ?? tmpdir(), "skymote-apply-test-"));
+after(() => rmSync(base, { recursive: true, force: true }));
+const SETTINGS = { name: "sky", model: { id: "@cf/a/b", price: { input: 1, cached: 0.1, output: 2 } }, budgets: [{ window: "7d", usd: 5 }], access: { users: [{ name: "ann" }] } };
+const skill = (name: string, more = "") => `---\nname: ${name}\ndescription: Does ${name}.\n---\n${more}`;
+let count = 0;
+function directory(files: Record<string, string> = {}, settings: object = {}) {
+  const at = path.join(base, String(count++));
+  for (const [name, text] of Object.entries({ "skymote.jsonc": JSON.stringify({ ...SETTINGS, ...settings }), ...files })) { mkdirSync(path.dirname(path.join(at, name)), { recursive: true }); writeFileSync(path.join(at, name), text); }
+  return at;
+}
+
+/** Cloudflare in memory. It fails before the change number `failAt`. */
+class Fake implements Cloud {
+  workers = new Map<string, { live: Live; secrets: string[] }>(); buckets = new Map<string, Map<string, string>>(); log: string[] = [];
+  failAt = Infinity; source = "one"; script = "one"; #changes = 0;
+  #change(what: string) { if (++this.#changes === this.failAt) throw new Error("cut off"); this.log.push(what); }
+  restart(failAt = Infinity) { this.#changes = 0; this.failAt = failAt; this.log = []; return this; }
+  async live(worker: string) { return this.workers.get(worker)?.live; }
+  async secrets(worker: string) { return this.workers.get(worker)!.secrets; }
+  async hasBucket(bucket: string) { return this.buckets.has(bucket); }
+  async createBucket(bucket: string) { this.#change(`create ${bucket}`); this.buckets.set(bucket, new Map()); }
+  async get(bucket: string, key: string) { return this.buckets.get(bucket)!.get(key); }
+  async put(bucket: string, key: string, file: string) { this.#change(`put ${key.replace(/[0-9a-f]{32}/, "R")}`); this.buckets.get(bucket)!.set(key, readFileSync(file, "utf8")); }
+  async build(config: WorkerConfig) { return sha256(config.name === "sky" ? this.source + JSON.stringify(config["define"]) : this.script); }
+  async deploy(config: WorkerConfig, _message: string, secretsFile?: string) {
+    this.#change(`deploy ${config.name}`);
+    const vars = Object.entries((config["vars"] ?? {}) as object).map(([name, v]) => (typeof v === "string" ? { name, type: "plain_text", text: v } : { name, type: "json", json: v }));
+    const objects = (config["durable_objects"] as { bindings: object[] }).bindings.map((b) => ({ ...b, type: "durable_object_namespace", namespace_id: "x" })) as unknown as Live["bindings"];
+    const buckets = ((config["r2_buckets"] ?? []) as { binding: string; bucket_name: string }[]).map((b) => ({ name: b.binding, type: "r2_bucket", bucket_name: b.bucket_name }));
+    const secrets = secretsFile ? Object.keys(JSON.parse(readFileSync(secretsFile, "utf8"))) : this.workers.get(config.name)?.secrets ?? [];
+    this.workers.set(config.name, { secrets, live: { id: `v${Math.random()}`, bindings: [...vars, ...objects, ...buckets, ...(config["ai"] ? [{ name: "AI", type: "ai", project: "p" }] : []), ...secrets.map((name) => ({ name, type: "secret_text" }))],
+      runtime: { migration_tag: (config["migrations"] as { tag: string }[]).at(-1)!.tag, compatibility_date: config["compatibility_date"], compatibility_flags: config["compatibility_flags"], limits: config["limits"], usage_model: "standard" } } });
+  }
+  get release() { return this.workers.get("sky")!.live.bindings.find((b) => b.name === "RELEASE")!["text"] as string; }
+}
+const secretsFile = path.join(base, "secrets.json"); writeFileSync(secretsFile, `{"OWNER_TOKEN":"never shown"}`);
+const all: Options = { yes: true, allowAccessChange: true, secretsFile };
+async function run(at: string, cloud: Cloud, options: Options = { yes: true }, answers: (boolean | undefined)[] = []) {
+  let said = "";
+  const result = await apply(at, root, () => cloud, { say: (t) => { said += `${t}\n`; }, ask: async (q) => { said += `${q}\n`; return answers.shift(); } }, options);
+  return { result, said };
+}
+const created = async (at = directory()) => { const cloud = new Fake(); await run(at, cloud, all); return cloud.restart(); };
+
+test("settings: comments, trailing commas, and nothing unknown", () => {
+  assert.deepEqual(parseJsonc(`{ // a\n "u": "http://x/*y*/,]", /* b, */ "l": [1, 2, ], }`), { u: "http://x/*y*/,]", l: [1, 2] });
+  assert.equal(canonical({ b: 1, a: [{ d: 1, c: 2 }] }), `{"a":[{"c":2,"d":1}],"b":1}`);
+  const wrong: [object, RegExp][] = [[{ budget: [] }, /unknown field `budget`/], [{ name: "Sky" }, /`name`/], [{ budgets: [] }, /at least one budget/], [{ budgets: [{ window: "7d", usd: 1, extra: 1 }] }, /unknown field `extra`/],
+    [{ access: { users: [] } }, /exactly one/], [{ access: { users: [{ name: "a/b" }] } }, /name of a user/], [{ access: { users: [{ name: "a~b" }] } }, /name of a user/], [{ access: { users: [{ name: "ann" }], hosts: [] } }, /unknown field `hosts`/], [{ sandbox: { vpcService: "x", audience: "y" } }, /vpcService/]];
+  for (const [settings, error] of wrong) assert.throws(() => readDirectory(directory({}, settings)), error);
+});
+test("skills: whole, visible, and inside the directory", () => {
+  const ok = readDirectory(directory({ "skills/a/SKILL.md": skill("a"), "skills/a/bin/run.sh": "x", "README.md": "" }));
+  assert.deepEqual([...ok.skills.keys()], ["a/SKILL.md", "a/bin/run.sh"]);
+  const wrong: [Record<string, string>, RegExp][] = [[{ "skills/a/x": "" }, /no SKILL.md/], [{ "skills/a.md": "" }, /belongs to no skill/], [{ "skills/a/SKILL.md": skill("b") }, /name: a/], [{ "skills/a/SKILL.md": skill("a"), "skills/a/.env": "" }, /hidden/], [{ "skill/a/SKILL.md": skill("a") }, /skill is not part/], [{ "skills/a/SKILL.md": skill("a"), "skills/a/big": "x".repeat(2 ** 21) }, /2 MiB/]];
+  for (const [files, error] of wrong) assert.throws(() => readDirectory(directory(files)), error);
+  const linked = directory({ "skills/a/SKILL.md": skill("a") }); symlinkSync("/etc/passwd", path.join(linked, "skills/a/link"));
+  assert.throws(() => readDirectory(linked), /not a normal file/);
+});
+
+test("from nothing: everything is created in order, and a second time there is nothing to do", async () => {
+  const cloud = new Fake(), at = directory({ "skills/a/SKILL.md": skill("a") });
+  await assert.rejects(run(at, cloud, { yes: true, allowAccessChange: true }), /--secrets-file/); assert.deepEqual(cloud.log, []);
+  await assert.rejects(run(at, cloud, { yes: true, secretsFile }), /--allow-access-change/); assert.deepEqual(cloud.log, []);
+  const { said } = await run(at, cloud, all);
+  assert.deepEqual(cloud.log, ["create sky-skills", "put releases/R/skills/a/SKILL.md", "put releases/R/manifest.json", `deploy sky-script-${sha256("one").slice(0, 8)}`, "deploy sky"]);
+  assert.match(said, /Who has access:\n  \+ OWNER: ann\n  \+ secret OWNER_TOKEN\n/); assert.doesNotMatch(said, /never shown/);
+  assert.equal((await run(at, cloud.restart())).result, "nothing"); assert.deepEqual(cloud.log, []);
+});
+test("stopped before any change and run again, the result is the same", async () => {
+  const old = directory({ "skills/a/SKILL.md": skill("a") }), at = directory({ "instructions.md": "Be brief", "skills/a/SKILL.md": skill("a", "new"), "skills/b/SKILL.md": skill("b") }, { budgets: [{ window: "7d", usd: 6 }] });
+  const whole = await created(old); whole.script = "two"; await run(at, whole); const steps = whole.log.length; assert.equal(steps, 5);
+  for (let step = 1; step <= steps; step++) {
+    const cloud = await created(old), before = cloud.release; cloud.script = "two";
+    await assert.rejects(run(at, cloud.restart(step)), /cut off/); assert.equal(cloud.release, before, "nothing is switched before the end");
+    await run(at, cloud.restart());
+    assert.equal(cloud.release, whole.release); assert.deepEqual(new Map([...cloud.buckets.get("sky-skills")!].sort()), new Map([...whole.buckets.get("sky-skills")!].sort()));
+  }
+});
+test("the changes are shown against what is deployed", async () => {
+  const cloud = await created(directory({ "skills/a/SKILL.md": skill("a"), "skills/b/SKILL.md": skill("b") }));
+  const at = directory({ "instructions.md": "Be brief", "skills/a/SKILL.md": skill("a", "new") }, { budgets: [{ window: "7d", usd: 6 }] });
+  const { said, result } = await run(at, cloud, { dryRun: true });
+  assert.equal(result, "shown"); assert.deepEqual(cloud.log, []);
+  assert.match(said, /Access stays as it is/); for (const line of [/~ BUDGETS: .*"usd":5.*\n\s+→ .*"usd":6/, /~ skills\/a\/SKILL.md/, /- skills\/b\/SKILL.md/, /~ instructions.md/]) assert.match(said, line);
+  assert.doesNotMatch(said, /MODEL|PRICE|SCRIPT|compatibility|the program|→ skills/);
+});
+test("back to an old release: it is still there and only the main Worker changes", async () => {
+  const old = directory({ "skills/a/SKILL.md": skill("a") }), cloud = await created(old), first = cloud.release;
+  await run(directory({ "skills/a/SKILL.md": skill("a", "new") }), cloud); assert.notEqual(cloud.release, first);
+  await run(old, cloud.restart()); assert.equal(cloud.release, first); assert.deepEqual(cloud.log, ["deploy sky"]);
+});
+test("a change made elsewhere is found and undone", async () => {
+  const at = directory(), cloud = await created(at), { live } = cloud.workers.get("sky")!;
+  cloud.workers.get("sky")!.live = { ...live, bindings: [...live.bindings.filter((b) => b.name !== "MODEL"), { name: "EXTRA", type: "kv_namespace", namespace_id: "k" }] };
+  const { said } = await run(at, cloud); assert.match(said, /\+ MODEL/); assert.match(said, /- EXTRA/); assert.deepEqual(cloud.log, ["deploy sky"]);
+  assert.equal((await run(at, cloud)).result, "nothing");
+});
+test("what must never happen is refused before any change", async () => {
+  const at = directory(), cloud = await created(at), sky = cloud.workers.get("sky")!, live = sky.live;
+  await assert.rejects(run(directory({}, { access: { users: [{ name: "bob" }] } }), cloud, { yes: true, allowAccessChange: true }), /called ann/);
+  sky.secrets = []; await assert.rejects(run(at, cloud), /no secret OWNER_TOKEN/); sky.secrets = ["OWNER_TOKEN"];
+  await assert.rejects(run(at, cloud, all), /exactly what is missing \(nothing\)/);
+  sky.live = { ...live, runtime: { ...live.runtime, migration_tag: "v99" } }; await assert.rejects(run(at, cloud), /newer Skymote/); sky.live = live;
+  assert.deepEqual(cloud.log, []);
+});
+test("without an answer nothing happens, and not over somebody else's deployment", async () => {
+  const cloud = await created(), at = directory({ "instructions.md": "Be brief" });
+  await assert.rejects(run(at, cloud, {}), /--yes/); assert.equal((await run(at, cloud, {}, [false])).result, "declined"); assert.deepEqual(cloud.log, []);
+  const put = cloud.put.bind(cloud); cloud.put = async (...a) => { await put(...a); const sky = cloud.workers.get("sky")!; sky.live = { ...sky.live, id: "other" }; };
+  await assert.rejects(run(at, cloud), /Somebody else/); assert.ok(!cloud.log.some((l) => l === "deploy sky"));
+});

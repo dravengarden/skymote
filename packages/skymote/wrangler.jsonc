@@ -1,6 +1,6 @@
 {
+  // What every deployment has. `skymote apply` adds the settings of a directory, see `src/apply/`. Do not deploy this file itself.
   "$schema": "../../node_modules/wrangler/config-schema.json",
-  "name": "skymote",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
   "compatibility_flags": ["nodejs_compat"],
@@ -8,25 +8,12 @@
   "preview_urls": false,
   "limits": { "cpu_ms": 60000 },
   "observability": { "enabled": true },
-  "vars": {
-    "OWNER": "draven",
-    "MODEL": "@cf/deepseek-ai/deepseek-v4.1-flash-1214",
-    // Dollars per million tokens of MODEL. Change them together: https://developers.cloudflare.com/workers-ai/platform/pricing/
-    "PRICE": { "input": 0.3, "cached": 0.006, "output": 1.2 },
-    // Sliding windows in hours or days, "24h" or "30d". All of them apply.
-    "BUDGETS": [{ "window": "7d", "usd": 5 }, { "window": "30d", "usd": 10 }]
-  },
   "secrets": { "required": ["OWNER_TOKEN"] },
-  // Hawk's runner, through the tunnel `skymote-hawk`. Only this Worker's identity is accepted there.
-  "vpc_services": [{ "binding": "HAWK", "service_id": "01a2a37c-a507-7482-bc7f-c5bd6e2dc795" }],
-  "oidc_tokens": [{ "binding": "HAWK_TOKEN", "audience": "skymote-hawk" }],
   "ai": { "binding": "AI" },
-  "r2_buckets": [{ "binding": "SKILLS", "bucket_name": "skymote-skills" }],
   "durable_objects": { "bindings": [
     { "name": "SESSION", "class_name": "Session" },
     { "name": "DIRECTORY", "class_name": "Directory" },
-    { "name": "CONNECTION", "class_name": "Connection" },
-    { "name": "SCRIPT", "class_name": "CodemodeSandbox", "script_name": "skymote-script" }
+    { "name": "CONNECTION", "class_name": "Connection" }
   ] },
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["Session", "Directory"] },

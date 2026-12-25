@@ -11,7 +11,8 @@
           packages = with pkgs; [ nodejs_24 jq cloudflared ] ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ cargo rustc clippy rustfmt gcc ];
         };
       });
-      packages.x86_64-linux = import ./nix/packages.nix nixpkgs.legacyPackages.x86_64-linux;
+      packages = nixpkgs.lib.recursiveUpdate (each (pkgs: { skymote = pkgs.callPackage ./nix/command.nix { }; }))
+        { x86_64-linux = import ./nix/packages.nix nixpkgs.legacyPackages.x86_64-linux; };
       checks.x86_64-linux.machine = import ./nix/tests.nix { pkgs = nixpkgs.legacyPackages.x86_64-linux; module = ./nix/module.nix; };
       nixosModules.default = import ./nix/module.nix;
     };

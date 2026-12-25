@@ -26,7 +26,7 @@ export class Session extends RealSession {
   protected override model() { return { provider: "faux", id: "scripted" }; }
   protected override provider(): Provider {
     const faux = fauxProvider({ provider: "faux", models: [{ id: "scripted" }] });
-    // "RUN\n<code>" calls the tool once and answers with its result; "LOOP" calls it for ever; "TOOLS" lists what is offered.
+    // "RUN\n<code>" calls the tool once and answers with its result; "LOOP" calls it for ever; "TOOLS" lists what is offered, "PROMPT" the system prompt.
     faux.setResponses(Array.from({ length: 2000 }, () => (context) => {
       const messages = context.messages, last = messages.findLast((m) => m.role === "user" || m.role === "toolResult")!, user = messages.findLast((m) => m.role === "user")!;
       const read = (m: typeof last) => typeof m.content === "string" ? m.content : m.content.map((b) => b.type === "text" ? b.text : "").join("");
@@ -36,6 +36,7 @@ export class Session extends RealSession {
       if (read(last) === "FAIL") return fauxAssistantMessage([], { stopReason: "error", errorMessage: "the model is gone" });
       if (read(last) === "THINK") return fauxAssistantMessage([fauxThinking("hmm"), fauxText("thought")]);
       if (read(user) === "LOOP") return call("return 1");
+      if (read(last) === "PROMPT") return fauxAssistantMessage([fauxText(messages.filter((m) => m.role === "system").map((m) => JSON.stringify(m)).join("\n"))]);
       if (read(last) === "TOOLS") return fauxAssistantMessage([fauxText(JSON.stringify(messages.flatMap((m) => "toolsAdded" in m ? (m.toolsAdded ?? []).map((t) => t.name) : [])))]);
       if (last.role === "user" && read(last).startsWith("RUN\n")) return call(read(last).slice(4));
       return fauxAssistantMessage([fauxText(read(last))]);
@@ -106,7 +107,7 @@ export default {
     const url = new URL(request.url), [root, target, name, method] = url.pathname.split("/").slice(1);
     if (root !== "test") return worker.fetch(request, env);
     const args = await request.json() as unknown[];
-    if (target === "skill") { for (const [path, text] of Object.entries(args[0] as Record<string, string>)) await env.SKILLS.put(`${name}/${path}`, text); return Response.json(null); }
+    if (target === "skill") { for (const [path, text] of Object.entries(args[0] as Record<string, string>)) await env.SKILLS.put(`releases/${env.RELEASE}/skills/${name}/${path}`, text); return Response.json(null); }
     if (target === "connection" && method === "name") return Response.json(connection);
     const stub = (target === "connection" ? env.CONNECTION.getByName(decodeURIComponent(name!)) : target === "directory" ? env.DIRECTORY.getByName(env.OWNER) : env.SESSION.getByName(`${env.OWNER}/${name}`)) as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
     try { return Response.json((await stub[method!]!(...args)) ?? null); } catch (error) { return Response.json({ crash: String(error) }); }

@@ -24,6 +24,7 @@ export class Calls {
     this.#send = send;
     store.sql.exec(SQL.create);
   }
+  resume() { if (this.#stop.signal.aborted) this.#stop = new AbortController(); }
   stop(acceptMore = true) {
     const old = this.#stop;
     if (acceptMore) this.#stop = new AbortController();

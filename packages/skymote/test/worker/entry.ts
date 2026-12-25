@@ -1,7 +1,7 @@
 // The real Session and Directory with a scripted model, small limits and crashes on request. Never deployed.
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import type { Provider } from "@earendil-works/pi-ai/models";
-import type { Pool, SandboxProvider } from "@skymote/sandbox";
+import { withDeadline, type Pool, type SandboxProvider } from "@skymote/sandbox";
 import { memoryProvider } from "@skymote/sandbox/memory";
 import { Access as RealAccess } from "../../src/access.ts";
 import { Connection as RealConnection } from "../../src/acp/connection.ts";
@@ -60,7 +60,25 @@ export class Session extends RealSession {
   failAt(point: string) { this.#fail = point; }
   override async insert(...args: Parameters<RealSession["insert"]>) { if (this.#fail === "insert") throw new Error("insert fails"); if (this.#fail === "late") { await new Promise((r) => setTimeout(r, 2500)); return { refused: "refused late" }; } return super.insert(...args); }
   offeredClient() { return this.ctx.storage.kv.get<{ client: string }>("offered")?.client ?? ""; }
+  protected override withdrawProvider(client?: string) {
+    if (this.#fail === "withdraw") { this.#fail = ""; throw new Error("PRIVATE_WITHDRAW_MARK"); }
+    super.withdrawProvider(client);
+  }
+  #closing?: PromiseWithResolvers<void>;
+  closing() { return !!this.#closing; }
+  releaseClose() { this.#closing?.resolve(); }
+  override async close(client: string) {
+    if (this.#fail === "lateClose") {
+      this.#fail = "";
+      const gate = this.#closing = Promise.withResolvers<void>();
+      try { await withDeadline(5000, undefined, "test close", () => gate.promise); }
+      finally { this.#closing = undefined; }
+      throw new Error("close failed once");
+    }
+    return super.close(client);
+  }
   override async cancel() {
+    if (this.#fail === "cancel") { this.#fail = ""; throw new Error("cancel failed once"); }
     if (this.ctx.id.name!.includes("~slowCancel/")) await new Promise(r => setTimeout(r, 800));
     return super.cancel();
   }
@@ -84,6 +102,7 @@ export class Session extends RealSession {
 }
 
 export class Directory extends RealDirectory {
+  holdLookup() { return this.ctx.blockConcurrencyWhile(() => new Promise<void>(resolve => setTimeout(resolve, 1000))); }
   #crash = "";
   crashAt(point: string, session: string) { this.#crash = point; if (point === "sandboxes") crashOnDestroy = `${this.ctx.id.name}/${session}`; }
   protected override limits = directoryLimits;
@@ -119,9 +138,12 @@ export class Connection extends RealConnection {
     socket.serializeAttachment(memory);
   }
   override async webSocketClose(socket: WebSocket) { if (!this.#revoked) await super.webSocketClose(socket); }
+  #failRead = false;
+  failRead() { this.#failRead = true; }
   #stopEarly = false;
   stopEarly() { this.#stopEarly = true; }
   override hostCall(...args: Parameters<RealConnection["hostCall"]>) {
+    if (this.#failRead) { this.#failRead = false; throw new Error("read failed once"); }
     const reply = super.hostCall(...args);
     if (this.#stopEarly) this.stopTool(args[0]);
     return reply;

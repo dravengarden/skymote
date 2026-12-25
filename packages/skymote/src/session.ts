@@ -234,14 +234,18 @@ export class Session extends DurableObject<Env> {
   }
   unsubscribe(client: string) { this.#subscribers.remove(client); }
 
+  /** The runtime can log an RPC exception even if the caller catches it. */
+  withdrawTools(client?: string) {
+    try { this.withdrawProvider(client); }
+    catch { throw new Error("Could not withdraw host tools"); }
+  }
+
   /** Withdraw the provider without interrupting the delivery of final updates. Delete applies to every client. */
-  withdrawTools(client?: string, closing = false) {
+  protected withdrawProvider(client?: string) {
     const offer = this.ctx.storage.kv.get<Offer>("offered");
-    if (!offer?.client) return;
-    const provider = client === undefined || client === offer.client;
-    if (provider) this.ctx.storage.kv.put("offered", { ...offer, client: "" });
-    // Closing a watcher stops this run too, but the provider remains available for the next one.
-    if (provider || closing) this.#calls?.stop(false);
+    if (!offer?.client || (client !== undefined && client !== offer.client)) return;
+    this.ctx.storage.kv.put("offered", { ...offer, client: "" });
+    this.#calls?.stop(false);
   }
 
   /**
@@ -286,9 +290,15 @@ export class Session extends DurableObject<Env> {
 
   /** Stop the work, and tell this client nothing after its end. */
   async close(client: string): Promise<void> {
-    this.withdrawTools(client, true);
+    // Stop admission immediately. Commit the withdrawal only once cancellation succeeds.
+    this.#calls?.stop(false);
     const { version } = this.#state;
-    await this.cancel();
+    try { await this.cancel(); }
+    catch (error) {
+      if (this.ctx.storage.kv.get<Offer>("offered")?.client) this.#calls?.resume();
+      throw error;
+    }
+    this.withdrawTools(client);
     // Others may have given it new work already, which is not waited for.
     while (this.#following && this.#state.update.state !== "idle" && (this.#state.stopped?.version ?? 0) <= version) await this.#change.promise;
     await withDeadline(this.limits.abortMs, undefined, "last updates", () => this.#subscribers.settled(client)).catch((error) => console.error("close", error));
@@ -451,6 +461,8 @@ export class Session extends DurableObject<Env> {
       const offered = current?.tools.find(t => t.name === tool.name);
       if (!offer || !current || !equal(offered, tool)) return { code: "incompatible" };
       if (this.#erasing || !offer.client) return { code: "unreachable" };
+      // E-order keeps read and stop ordered on one stub. Discard it after each read, including exceptions.
+      // https://developers.cloudflare.com/durable-objects/api/stub/#description
       const id = crypto.randomUUID(), connection = this.env.CONNECTION.getByName(offer.client);
       const cancel = () => { this.ctx.waitUntil(connection.stopTool(id).catch(() => {})); };
       signal.addEventListener("abort", cancel, { once: true });

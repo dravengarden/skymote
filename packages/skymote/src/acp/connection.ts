@@ -206,19 +206,21 @@ export class Connection extends DurableObject<Env> {
       check(servers);
       return servers;
     } catch {
-      if (close?.aborted) throw new Refusal(-32800, "The session was closed");
+      if (close) checkOpen(close);
       throw invalid("Expected a complete list of allowed read-only tools");
     } finally { close?.removeEventListener("abort", stop); stop(); }
   }
 
+  /** Keep subscriptions alive for final updates while close or delete is in flight. */
+  #closing = new Map<string, number>();
   #pending = new Map<string, { name: string; session?: string; end: (cancel: boolean) => void }>();
   stopTool(id: string) { this.#pending.get(id)?.end(true); }
-  #endTools(session?: string) {
-    for (const p of this.#pending.values()) if (session === undefined || p.session === session) p.end(false);
+  #endTools(session?: string, cancel = false) {
+    for (const p of this.#pending.values()) if (session === undefined || p.session === session) p.end(cancel);
   }
   async hostCall(id: string, sessionId: string, name: string, serverId: string, tool: string, args: unknown): Promise<Reply> {
     const socket = this.ctx.getWebSockets()[0];
-    if (!socket || !this.#memory(socket).open.includes(sessionId)) return { code: "unreachable" };
+    if (!socket || this.#closing.has(sessionId) || !this.#memory(socket).open.includes(sessionId)) return { code: "unreachable" };
     return this.#request(socket, id, name, serverId, 30_000, { sessionId, name: tool, args });
   }
 
@@ -232,7 +234,7 @@ export class Connection extends DurableObject<Env> {
       if (cancel && sent && socket.readyState === WebSocket.OPEN && allowed()) this.#send(socket, { method: "$/cancel_request", params: { requestId: id } });
       done.resolve({ code: "unreachable" });
     };
-    // The same stub sends hostCall and stopTool in order. Register before the first await.
+    // Register before the first await so a stop during the access check prevents sending.
     this.#pending.set(id, { name, session: call?.sessionId, end });
     try {
       if (!await this.#allowed(socket) || !allowed() || !this.#pending.has(id)) return { code: "unreachable" };
@@ -285,15 +287,7 @@ export class Connection extends DurableObject<Env> {
       case "session/resume": return this.#resume(socket, sessionId(), params);
       case "session/prompt": return this.#prompt(socket, sessionId(), params);
       case "session/close": return this.#close(socket, sessionId());
-      case "session/delete": {
-        const id = sessionId();
-        this.#turns.get(id)?.close.abort();
-        // The directory may acknowledge deletion while erase is waiting for a retry.
-        if (this.hostTools() && Object.keys(this.#allowedTools(socket)).length) await this.#session(id).withdrawTools();
-        await this.#directory.delete(id);
-        this.#forget(socket, id);
-        return {};
-      }
+      case "session/delete": return this.#close(socket, sessionId(), true);
       case "session/set_title": return this.#title(sessionId(), params["title"]);
       case PIN: {
         if (typeof params["pinned"] !== "boolean") throw invalid("`pinned` is missing");
@@ -342,9 +336,12 @@ export class Connection extends DurableObject<Env> {
     if (from != null && from["type"] !== "start" && from["type"] !== AFTER) throw invalid(`Skymote can replay from \`start\` or \`${AFTER}\``);
     if (typeof entry !== "number" || !Number.isSafeInteger(entry) || entry < 0) throw invalid("`entry` is not the number of an entry");
     const info = await this.#inTurn(id, async (close) => {
+      checkOpen(close);
       const info = await this.#existing(id);
+      checkOpen(close);
       const watch = async (taken?: () => void) => {
         const servers = await this.#servers(socket, params, close);
+        checkOpen(close);
         await this.#watch(socket, id, servers, from == null ? undefined : entry, taken);
       };
       await (this.#memory(socket).open.includes(id) ? watch() : this.#room(socket, watch));
@@ -385,13 +382,27 @@ export class Connection extends DurableObject<Env> {
     }
   }
 
-  async #close(socket: WebSocket, id: string) {
-    this.#stopped(id);
-    this.#turns.get(id)?.close.abort();
-    await this.#inTurn(id, async () => {
-      if (this.#memory(socket).open.includes(id)) { await this.#session(id).close(this.ctx.id.name!); this.#forget(socket, id); }
-    });
-    return {};
+  async #close(socket: WebSocket, id: string, remove = false) {
+    this.#closing.set(id, (this.#closing.get(id) ?? 0) + 1);
+    try {
+      if (!remove) this.#stopped(id);
+      this.#turns.get(id)?.close.abort();
+      this.#endTools(id, true);
+      if (remove) {
+        // The offer may predate the current settings. The directory owns deletion and its retries.
+        try { await this.#session(id).withdrawTools(); } catch { /* erase also withdraws the offer */ }
+        await this.#directory.delete(id);
+        this.#forget(socket, id);
+      } else {
+        await this.#inTurn(id, async () => {
+          if (this.#memory(socket).open.includes(id)) { await this.#session(id).close(this.ctx.id.name!); this.#forget(socket, id); }
+        });
+      }
+      return {};
+    } finally {
+      const left = this.#closing.get(id)! - 1;
+      if (left) this.#closing.set(id, left); else this.#closing.delete(id);
+    }
   }
 
   async #title(id: string, given: unknown) {
@@ -439,6 +450,10 @@ class Lost extends Error {}
 const time = (s: SessionInfo) => new Date(s.updatedAt).toISOString();
 const isAbsolute = (path: unknown): path is string => typeof path === "string" && path.startsWith("/");
 const isRoot = (path: string) => /^\/+$/.test(path);
+
+function checkOpen(close: AbortSignal) {
+  if (close.aborted) throw new Refusal(-32800, "The session was closed");
+}
 
 function place(params: Params, allowed: HostTools) {
   const { cwd, additionalDirectories, mcpServers } = params;

@@ -369,3 +369,97 @@ test("ordering: closing a watcher stops this run but preserves the other provide
   respond(owner.c, await next(owner.calls, 1), good);
   assert.match(await result, /42/);
 });
+
+test("boundary: a failed withdrawal cannot prevent deletion or leak the error", async () => {
+  const sid = "withdrawFailure", { c, calls } = await provider(sid), id = await create(c);
+  c.prompt(id, "RUN\n" + find);
+  const m = await next(calls);
+  await raw("hosted/" + sid + "/" + id + "/failAt", "withdraw");
+  const deleted = await c.ask("session/delete", { sessionId: id });
+  assert.ok(deleted.result);
+  await cancelled(c, m);
+  assert.deepEqual((await c.ask("session/list")).result.sessions, []);
+  assert.deepEqual((await stored(sid, id, "stored")).tables, []);
+  assert.ok(!output().includes("PRIVATE_WITHDRAW_MARK"));
+});
+
+test("boundary: delete withdraws the existing provider after settings are removed", async () => {
+  const sid = "removedSetting", { c, calls } = await provider(sid), id = await create(c), other = await provider(sid);
+  c.prompt(id, "RUN\n" + find);
+  const m = await next(calls);
+  await raw("connection/" + other.c.name + "/disable");
+  await raw("hosted/" + sid + "/" + id + "/failAt", "erase");
+  try {
+    assert.ok((await other.c.ask("session/delete", { sessionId: id })).result);
+    assert.equal(await stored(sid, id, "offeredClient"), "");
+    await cancelled(c, m);
+  } finally { await c.ask("session/delete", { sessionId: id }); }
+});
+
+test("boundary: close stops local reads before the RPC finishes and failure releases the gate", async () => {
+  const sid = "blockedClose", { c, calls } = await provider(sid), id = await create(c);
+  const read = (key: string) => raw("connection/" + c.name + "/hostCall", key, id, "books", "books-id", "find", {});
+  const pending = read("existing"), m = await next(calls);
+  await raw("hosted/" + sid + "/" + id + "/failAt", "lateClose");
+  const close = c.begin("session/close", { sessionId: id });
+  await until("close entered", async () => stored(sid, id, "closing"), 2000);
+  const during = read("during");
+  try {
+    await until("local cancellation", async () => c.log.some(r => r.method === "$/cancel_request" && r.params.requestId === m.id), 1000);
+    assert.deepEqual(await pending, { code: "unreachable" });
+    assert.deepEqual(await during, { code: "unreachable" });
+    assert.equal(calls.length, 1);
+  } finally {
+    await stored(sid, id, "releaseClose");
+    for (const call of calls) respond(c, call, good);
+    await Promise.all([pending, during]);
+  }
+  assert.ok((await c.reply(close)).error);
+  const again = run(c, id, find);
+  respond(c, await next(calls, 1), good);
+  assert.match(await again, /42/);
+});
+
+test("boundary: failure inside close leaves the current offer usable", async () => {
+  const sid = "failedCancel", { c, calls } = await provider(sid), id = await create(c);
+  await raw("hosted/" + sid + "/" + id + "/failAt", "cancel");
+  assert.ok((await c.ask("session/close", { sessionId: id })).error);
+  assert.equal(await stored(sid, id, "offeredClient"), decodeURIComponent(c.name));
+  const result = run(c, id, find);
+  respond(c, await next(calls), good);
+  assert.match(await result, /42/);
+});
+
+test("boundary: a queued empty resume cannot take the offer from another client after close", async () => {
+  const sid = "queuedEmpty", owner = await provider(sid), id = await create(owner.c), p = await provider(sid);
+  p.list = false;
+  const slow = p.c.begin("session/resume", { ...place, sessionId: id });
+  await next(p.lists, 1);
+  const empty = p.c.begin("session/resume", { cwd: "/", sessionId: id });
+  assert.ok((await p.c.ask("session/close", { sessionId: id })).result);
+  assert.equal((await p.c.reply(slow)).error.code, -32800);
+  assert.equal((await p.c.reply(empty)).error?.code, -32800);
+  assert.equal(await stored(sid, id, "offeredClient"), decodeURIComponent(owner.c.name));
+});
+
+test("boundary: close during the directory lookup cancels an empty resume", async () => {
+  const owner = await Client.open(), id = await owner.new(), c = await Client.open();
+  const held = raw("directory/x/holdLookup");
+  await sleep(150);
+  const empty = c.begin("session/resume", { cwd: "/", sessionId: id });
+  await sleep(150);
+  const closing = c.begin("session/close", { sessionId: id });
+  await held;
+  assert.equal((await c.reply(empty)).error?.code, -32800);
+  assert.ok((await c.reply(closing)).result);
+});
+
+test("boundary: a failed read is not retried and the next read uses a working stub", async () => {
+  const { c, calls } = await provider("failedStub"), id = await create(c);
+  await raw("connection/" + c.name + "/failRead");
+  assert.match(await run(c, id, find), /unreachable/);
+  assert.equal(calls.length, 0);
+  const result = run(c, id, find);
+  respond(c, await next(calls), good);
+  assert.match(await result, /42/);
+});

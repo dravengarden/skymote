@@ -1,3 +1,7 @@
+import { Calls } from "./connections/calls.ts";
+import type { Offer, Server } from "./connections/definitions.ts";
+import { extension } from "./connections/extension.ts";
+import { equal } from "@earendil-works/pi-schema";
 import { DurableObject } from "cloudflare:workers";
 import { RemoteCodemodeSandbox } from "@earendil-works/pi-codemode/portable";
 import { createModels, type Provider } from "@earendil-works/pi-ai/models";
@@ -167,7 +171,12 @@ export class Session extends DurableObject<Env> {
     }
     const newest = await this.#newestEntry(); // read first: a quick run is over before anyone could watch it
     // Before Pi has the prompt, because Pi continues by itself after a crash, and then somebody has to accompany it.
-    if (kv.get("activeSince") === undefined) { kv.put("activeSince", Date.now()); if (kv.get("activeFrom") === undefined) kv.put("activeFrom", newest); }
+    if (kv.get("activeSince") === undefined) {
+      const offer = kv.get<Offer>("offered");
+      if (offer) { this.#install(offer.servers); kv.put("active", offer.servers); }
+      kv.put("activeSince", Date.now());
+      if (kv.get("activeFrom") === undefined) kv.put("activeFrom", newest);
+    }
     let receipt;
     try {
       receipt = await this.harness.submit(text, { operationId: options.operationId, whenBusy: options.steer ? "steer" : "followUp",
@@ -195,12 +204,17 @@ export class Session extends DurableObject<Env> {
   // Calls from an ACP connection. It checked that the session exists before it subscribed.
 
   /** Tell this client everything from now on, after the history behind the entry `after` if it wants that. `false` if it is gone. */
-  async subscribe(client: string, after?: number): Promise<boolean> {
+  async subscribe(client: string, after?: number, servers: Server[] = []): Promise<boolean> {
     if (this.#erasing) return false;
     await this.#open();
     await this.#jobs.ensureExpiry(DIRECTORY_LIMITS.unusedMs);
     if (isHosted(this.#user())) await this.#refresh().catch((error) => console.error("figures", error));
-    return this.#subscribers.add(client, after === undefined ? await this.#newestEntry() : await this.#before(after), after !== undefined);
+    const added = await this.#subscribers.add(client, after === undefined ? await this.#newestEntry() : await this.#before(after), after !== undefined);
+    if (added && (servers.length || this.ctx.storage.kv.get("offered"))) {
+      this.#calls?.stop();
+      this.ctx.storage.kv.put("offered", { client, servers } satisfies Offer);
+    }
+    return added;
   }
   /** The last place at or before an entry where no call was open: right before a prompt. What is repeated from there replaces itself. */
   async #before(entry: number): Promise<number> {
@@ -213,7 +227,14 @@ export class Session extends DurableObject<Env> {
     }
     return 0;
   }
-  unsubscribe(client: string) { this.#subscribers.remove(client); }
+  unsubscribe(client: string) {
+    const offer = this.ctx.storage.kv.get<Offer>("offered");
+    if (offer?.client === client) {
+      this.#calls?.stop();
+      this.ctx.storage.kv.put("offered", { ...offer, client: "" });
+    }
+    this.#subscribers.remove(client);
+  }
 
   /**
    * Returns when the prompt is in the conversation, which may be only after the current round of work. Can be repeated with
@@ -257,6 +278,7 @@ export class Session extends DurableObject<Env> {
 
   /** Stop the work, and tell this client nothing after its end. */
   async close(client: string): Promise<void> {
+    this.#calls?.stop();
     const { version } = this.#state;
     await this.cancel();
     // Others may have given it new work already, which is not waited for.
@@ -289,6 +311,7 @@ export class Session extends DurableObject<Env> {
   async erase(): Promise<void> {
     if (this.#erased) return;
     this.#erasing = true;
+    this.#calls?.stop();
     const step = (what: string, work: () => Promise<unknown>) => withDeadline(this.limits.abortMs, undefined, what, work).catch((error) => console.error(`erase: ${what}`, error));
     await step("abort", () => this.abort());
     await step("follow", async () => this.#following);
@@ -406,6 +429,28 @@ export class Session extends DurableObject<Env> {
   }
   async #newestEntry() { return Number((await this.harness.session().entries({}, 1)).items[0]?.id ?? 0); }
 
+  #installed?: ReturnType<typeof createRegistry>;
+  #calls?: Calls;
+  #install(servers: Server[]) {
+    if (!servers.length && !this.#calls) return;
+    this.#calls ??= new Calls(this.ctx.storage, async (server, tool, args, signal) => {
+      const offer = this.ctx.storage.kv.get<Offer>("offered");
+      const current = offer?.servers.find(s => s.name === server.name);
+      const offered = current?.tools.find(t => t.name === tool.name);
+      if (!offer || !current || !equal(offered, tool)) return { code: "incompatible" };
+      if (this.#erasing || !offer.client) return { code: "unreachable" };
+      const id = crypto.randomUUID(), connection = this.env.CONNECTION.getByName(offer.client);
+      const cancel = () => { this.ctx.waitUntil(this.env.CONNECTION.getByName(offer.client).stopTool(id).catch(() => {})); };
+      signal.addEventListener("abort", cancel, { once: true });
+      try {
+        const reply = await connection.hostCall(id, this.#id(), server.name, current.serverId, tool.name, args);
+        return signal.aborted ? { code: "unreachable" } : reply;
+      } catch { return { code: "unreachable" }; }
+      finally { signal.removeEventListener("abort", cancel); }
+    });
+    this.#installed!.install(extension(servers, this.#calls));
+  }
+
   async #registry() {
     const registry = createRegistry();
     const codemode = createCodemodeExtension({ models: false, maxOutputTokens: this.limits.scriptOutputTokens,
@@ -423,6 +468,8 @@ export class Session extends DurableObject<Env> {
     registry.install(sandboxExtension(this.sandboxes, (name, signal) => this.#skillFiles(name, signal)));
     registry.install(codemode);
     await this.#installSkills(registry);
+    this.#installed = registry;
+    this.#install(this.ctx.storage.kv.get<Server[]>("active") ?? []);
     return { registry, codemode: tool };
   }
 

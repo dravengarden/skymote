@@ -79,6 +79,21 @@ public key under `access.hosts`. It then signs a JWT (Ed25519, `alg` `EdDSA`) fo
 - Updates carry `_meta["skymote/entry"]`. After an interruption, `session/resume` with `replayFrom: { "type": "_skymote/after", "entry": <last> }` tells
   what came later. It begins at the prompt before that entry, so some updates come again, with the same ids.
 
+### Read-only tools from a host
+
+A deployment can let a host offer functions to scripts. Add this top-level setting to `skymote.jsonc` for a host already in
+`access.hosts`. Any change needs `--allow-access-change`.
+
+```json
+"hostTools": { "books": { "from": ["build-host"], "about": "Find books and loans." } }
+```
+
+Only these hosts see `session.mcp.acp`. In `session/new` or `session/resume` they may give
+`mcpServers: [{ "type": "acp", "name": "books", "serverId": "library" }]` and must answer requests on the same socket
+while opening the session. Each tool needs `annotations.readOnlyHint: true`. Only allow a host you trust to honor that
+promise and to receive script arguments. For a tool named `find`, a script calls `tools.books__find({...})`.
+To continue without the tools, resume with no servers. Machine tokens cannot supply tools.
+
 ## Develop
 
 Run everything in `nix develop`. `npm run check` runs the type check, the unit tests, and the real Workers locally with a

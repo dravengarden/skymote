@@ -31,6 +31,7 @@ export interface Env {
   /** The release that `skymote apply` deployed. Its skills are in the bucket below `releases/<release>/skills/`. */
   readonly RELEASE?: string;
   /** Who else may let users in, see `host.ts`. */
+  readonly HOST_TOOLS?: import("./connections/definitions.ts").HostTools;
   readonly HOSTS?: Host[];
   /** How long the token of a machine lasts. */
   readonly TOKEN_DAYS?: number;

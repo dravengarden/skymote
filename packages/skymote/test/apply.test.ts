@@ -139,3 +139,19 @@ test("what is uploaded is what was read", async () => {
   cloud.createBucket = async (bucket) => { writeFileSync(path.join(at, "skills/a/SKILL.md"), skill("a", "changed")); return create(bucket); };
   await run(at, cloud, all); assert.match(cloud.buckets.get("sky-skills")!.get(`releases/${cloud.release}/skills/a/SKILL.md`)!, /as shown/);
 });
+
+test("hostTools is checked, recorded and any difference changes access", async () => {
+  const access = { ...SETTINGS.access, hosts: [{ name: "build", keys: ["A".repeat(43)], users: ["ann"] }] };
+  const hostTools = { books: { from: ["build"], about: "Find books." } };
+  for (const settings of [{ hostTools }, { access, hostTools, connections: {} }, { access, hostTools: { books: { from: ["build"], about: "x", extra: true } } }])
+    assert.throws(() => readDirectory(directory({}, settings)));
+  const at = directory({}, { access, hostTools }), cloud = await created(directory({}, { access }));
+  await assert.rejects(run(at, cloud), { code: "confirmation_needed" });
+  await run(at, cloud, all);
+  const manifest = await cloud.get("sky-skills", "releases/" + cloud.release + "/manifest.json");
+  assert.deepEqual(JSON.parse(manifest!).settings.hostTools, hostTools);
+  for (const change of [{ access }, { access, hostTools: { books: { ...hostTools.books, about: "Other" } } }]) {
+    const shown = await run(directory({}, change), cloud, { dryRun: true });
+    assert.ok(shown.changes.some(c => c.access && c.what === "HOST_TOOLS"));
+  }
+});

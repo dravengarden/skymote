@@ -7,8 +7,9 @@ const guards = Object.entries(SessionUpdate).filter(([name]) => name !== "isCust
 
 /** A client that remembers everything it was told, in order. */
 export class Client {
+  request?: (m: Message) => boolean;
   readonly log: Message[] = []; reads = true; #next = 0; #closed: number | undefined; readonly #socket: WebSocket; readonly name!: string;
-  private constructor(socket: WebSocket) { this.#socket = socket; socket.onmessage = (e) => { const m = JSON.parse(String(e.data)); if (m.method && m.id !== undefined) { if (this.reads) this.send({ jsonrpc: "2.0", id: m.id, error: { code: -32601, message: "unknown" } }); } else this.log.push(m); }; socket.onclose = (e) => { this.#closed = e.code; }; }
+  private constructor(socket: WebSocket) { this.#socket = socket; socket.onmessage = (e) => { const m = JSON.parse(String(e.data)); if (m.method && m.id !== undefined) { if (this.request?.(m)) return; if (this.reads) this.send({ jsonrpc: "2.0", id: m.id, error: { code: -32601, message: "unknown" } }); } else this.log.push(m); }; socket.onclose = (e) => { this.#closed = e.code; }; }
   static async open(greet = true, token = "test-token") {
     const socket = new WebSocket(`${base.replace("http", "ws")}/acp`, { headers: { authorization: `Bearer ${token}` } } as never), client = new Client(socket);
     await new Promise((ok, no) => { socket.onopen = ok; socket.onerror = no; });

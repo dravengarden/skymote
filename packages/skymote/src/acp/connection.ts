@@ -1,10 +1,12 @@
+import { check, type HostTools, type Server } from "../connections/definitions.ts";
+import { answer, declarations, request, type Reply } from "../connections/host.ts";
 import { DurableObject } from "cloudflare:workers";
 import type { ContentBlock, InitializeResponse, ListSessionsResponse, SessionUpdate } from "@agentclientprotocol/sdk/experimental/v2";
 import { withDeadline } from "@skymote/sandbox";
 import { still, type Holder } from "../access.ts";
 import { budgetMeta } from "../budget.ts";
 import type { Env } from "../env.ts";
-import { scopeOf, verify } from "../host.ts";
+import { scopeOf, stillGranted, verify } from "../host.ts";
 import type { SessionInfo } from "../sessions.ts";
 import { treasuryOf } from "../treasury.ts";
 
@@ -54,7 +56,7 @@ export class Connection extends DurableObject<Env> {
   /** Sent since the client last showed that it reads. */
   #unread = 0;
   #reading?: Promise<void>;
-  #answers = new Map<string, () => void>();
+  #answers = new Map<string, (message: Params) => void>();
   /** Sessions that are being opened, so that many requests at once cannot pass the limit. */
   #opening = 0;
   /** Opening and closing of one session, one after the other. */
@@ -84,7 +86,11 @@ export class Connection extends DurableObject<Env> {
     try { message = JSON.parse(data); } catch { if (await this.#allowed(socket)) this.#send(socket, { id: null, error: { code: -32700, message: "This is not JSON" } }); return; }
     const { id, method, params } = (message !== null && typeof message === "object" ? message : {}) as Params;
     const known = typeof id === "string" || typeof id === "number" || id === null;
-    if (known && method === undefined) return this.#answers.get(String(id))?.(); // only frees memory
+    if (known && method === undefined) {
+      const key = String(id);
+      if (this.#pending.has(key) && !await this.#allowed(socket)) { this.#endTools(); return; }
+      return this.#answers.get(key)?.(message as Params);
+    }
     if (!(await this.#allowed(socket))) return;
     if (typeof method !== "string" || (id !== undefined && !known)) {
       return this.#send(socket, { id: null, error: { code: -32600, message: "This is not a request" } });
@@ -105,6 +111,7 @@ export class Connection extends DurableObject<Env> {
   override async webSocketError(socket: WebSocket) { await this.#left(socket); }
   /** The work goes on. If this does not get through, the next delivery finds nobody. */
   async #left(socket: WebSocket) {
+    this.#endTools();
     try { socket.close(); } catch { /* it is closed already */ }
     const { open } = this.#memory(socket);
     this.#remember(socket, { ready: false, open: [] });
@@ -144,7 +151,7 @@ export class Connection extends DurableObject<Env> {
     try { await this.#read(socket); return true; } catch { this.drop(); return false; }
   }
   /** It has missed something. After it has connected again it can ask for everything. */
-  drop() { for (const socket of this.ctx.getWebSockets()) socket.close(1011, "This client did not keep up"); }
+  drop() { this.#endTools(); for (const socket of this.ctx.getWebSockets()) socket.close(1011, "This client did not keep up"); }
   /**
    * A socket takes everything and keeps in memory what the client does not read. So from time to time the client is asked
    * something. Any client answers, if only that it does not know the method.
@@ -154,12 +161,82 @@ export class Connection extends DurableObject<Env> {
     this.#unread = 0;
     const id = `read-${crypto.randomUUID()}`;
     return (this.#reading = withDeadline(WINDOW_MS, undefined, "the client", () => new Promise<void>((done) => {
-      this.#answers.set(id, done);
+      this.#answers.set(id, () => done());
       this.#send(socket, { id, method: "_skymote/read", params: {} });
     })).finally(() => { this.#answers.delete(id); this.#reading = undefined; }));
   }
   /** The session was deleted. */
-  ended(sessionId: string) { const socket = this.ctx.getWebSockets()[0]; if (socket) this.#forget(socket, sessionId); }
+  ended(sessionId: string) { this.#endTools(sessionId); const socket = this.ctx.getWebSockets()[0]; if (socket) this.#forget(socket, sessionId); }
+
+  protected hostTools() { return this.env.HOST_TOOLS; }
+  #allowedTools(socket: WebSocket): HostTools {
+    const holder = this.#memory(socket).holder;
+    if (!holder || !("grant" in holder) || !stillGranted(holder.grant, this.env.HOSTS)) return {};
+    return Object.fromEntries(Object.entries(this.hostTools() ?? {}).filter(([, s]) => s.from.includes(holder.grant.host)));
+  }
+
+  async #servers(socket: WebSocket, params: Params): Promise<Server[]> {
+    if (!Array.isArray(params.mcpServers) || !params.mcpServers.length) return [];
+    const allowed = this.#allowedTools(socket);
+    const ids: string[] = [];
+    try {
+      const list = declarations(params.mcpServers, allowed);
+      const servers = await Promise.all(list.map(async ({ name, serverId }) => {
+        const id = crypto.randomUUID();
+        ids.push(id);
+        const reply = await this.#request(socket, id, name, serverId, 10_000);
+        if ("code" in reply || reply.value.nextCursor != null) throw invalid("No complete tool list");
+        return { name, serverId, about: allowed[name]!.about, tools: reply.value.tools };
+      }));
+      check(servers);
+      return servers;
+    } catch { throw invalid("Expected a complete list of allowed read-only tools"); }
+    finally { for (const id of ids) this.stopTool(id); }
+  }
+
+  #pending = new Map<string, { session?: string; end: (cancel: boolean) => void }>();
+  stopTool(id: string) { this.#pending.get(id)?.end(true); }
+  #endTools(session?: string) {
+    for (const p of this.#pending.values()) if (session === undefined || p.session === session) p.end(false);
+  }
+  async hostCall(id: string, sessionId: string, name: string, serverId: string, tool: string, args: unknown): Promise<Reply> {
+    const socket = this.ctx.getWebSockets()[0];
+    if (!socket || !this.#memory(socket).open.includes(sessionId)) return { code: "unreachable" };
+    return this.#request(socket, id, name, serverId, 30_000, { sessionId, name: tool, args });
+  }
+
+  async #request(socket: WebSocket, id: string, name: string, serverId: string, ms: number, call?: Parameters<typeof request>[2]): Promise<Reply> {
+    const allowed = () => Object.hasOwn(this.#allowedTools(socket), name);
+    const done = Promise.withResolvers<Reply>();
+    let sent = false;
+    const end = (cancel: boolean) => {
+      if (!this.#pending.delete(id)) return;
+      this.#answers.delete(id);
+      if (cancel && sent && socket.readyState === WebSocket.OPEN && allowed()) this.#send(socket, { method: "$/cancel_request", params: { requestId: id } });
+      done.resolve({ code: "unreachable" });
+    };
+    this.#pending.set(id, { session: call?.sessionId, end });
+    try {
+      if (!await this.#allowed(socket) || !allowed() || !this.#pending.has(id)) return { code: "unreachable" };
+      this.#answers.set(id, (message) => {
+        if (!this.#pending.has(id)) return;
+        done.resolve(allowed() ? answer(message) : { code: "unreachable" });
+        end(false);
+      });
+      this.#send(socket, request(id, serverId, call));
+      sent = true;
+      const until = Date.now() + ms;
+      // A renewal can move the token's end while we wait.
+      for (;;) {
+        const holder = this.#memory(socket).holder;
+        if (!holder || !("grant" in holder) || holder.grant.until <= Date.now()) return { code: "unreachable" };
+        const left = Math.min(until, holder.grant.until) - Date.now();
+        try { return await withDeadline(left, undefined, "host", () => done.promise); }
+        catch { if (Date.now() >= until) { end(true); return { code: "timeout" }; } }
+      }
+    } catch { return { code: "unreachable" }; }
+    finally { end(false); }
+  }
 
   // Calls from the client.
 
@@ -177,7 +254,8 @@ export class Connection extends DurableObject<Env> {
       if (typeof version !== "number") throw invalid("`protocolVersion` is missing");
       if (version < VERSION) throw new Refusal(-32022, "Skymote speaks only version 2", { requested: version, supported: [VERSION] });
       this.#remember(socket, { ready: true });
-      return greeting;
+      if (!Object.keys(this.#allowedTools(socket)).length) return greeting;
+      return { ...greeting, capabilities: { ...greeting.capabilities, session: { ...greeting.capabilities!.session, mcp: { acp: {} } } } };
     }
     if (!this.#memory(socket).ready) throw new Refusal(-32600, "The first request is `initialize`");
     const sessionId = () => { const id = params["sessionId"]; if (typeof id !== "string") throw invalid("`sessionId` is missing"); return id; };
@@ -222,34 +300,36 @@ export class Connection extends DurableObject<Env> {
   }
 
   async #new(socket: WebSocket, params: Params) {
-    place(params);
+    place(params, this.#allowedTools(socket));
     return this.#room(socket, async (taken) => {
+      const servers = await this.#servers(socket, params);
       const { id } = await this.#directory.create();
-      try { await this.#watch(socket, id, undefined, taken); } catch (error) { await this.#directory.delete(id); throw error; }
+      try { await this.#watch(socket, id, servers, undefined, taken); } catch (error) { await this.#directory.delete(id); throw error; }
       return { sessionId: id };
     });
   }
 
   async #resume(socket: WebSocket, id: string, params: Params) {
-    place(params);
+    place(params, this.#allowedTools(socket));
     const from = params["replayFrom"] as Params | null | undefined;
     const entry = from?.["type"] === AFTER ? from["entry"] : 0;
     if (from != null && from["type"] !== "start" && from["type"] !== AFTER) throw invalid(`Skymote can replay from \`start\` or \`${AFTER}\``);
     if (typeof entry !== "number" || !Number.isSafeInteger(entry) || entry < 0) throw invalid("`entry` is not the number of an entry");
     const info = await this.#existing(id);
-    const watch = (taken?: () => void) => this.#watch(socket, id, from == null ? undefined : entry, taken);
+    const servers = await this.#servers(socket, params);
+    const watch = (taken?: () => void) => this.#watch(socket, id, servers, from == null ? undefined : entry, taken);
     await (this.#memory(socket).open.includes(id) ? watch() : this.#room(socket, watch));
     await this.deliver(id, [{ sessionUpdate: "session_info_update", title: info.title || null, updatedAt: time(info) }]);
     return {};
   }
 
   /** From now on the session's updates go to this connection. */
-  #watch(socket: WebSocket, id: string, after: number | undefined, taken = () => {}) {
+  #watch(socket: WebSocket, id: string, servers: Server[], after: number | undefined, taken = () => {}) {
     return this.#inTurn(id, async () => {
       const { open } = this.#memory(socket);
       if (!open.includes(id)) this.#remember(socket, { open: [...open, id] });
       taken();
-      try { if (!(await this.#session(id).subscribe(this.ctx.id.name!, after))) throw unknownSession(id); } catch (error) { this.#forget(socket, id); throw error; }
+      try { if (!(await this.#session(id).subscribe(this.ctx.id.name!, after, servers))) throw unknownSession(id); } catch (error) { this.#forget(socket, id); throw error; }
     });
   }
 
@@ -326,12 +406,12 @@ const time = (s: SessionInfo) => new Date(s.updatedAt).toISOString();
 const isAbsolute = (path: unknown): path is string => typeof path === "string" && path.startsWith("/");
 const isRoot = (path: string) => /^\/+$/.test(path);
 
-function place(params: Params) {
+function place(params: Params, allowed: HostTools) {
   const { cwd, additionalDirectories, mcpServers } = params;
   if (!isAbsolute(cwd)) throw invalid("`cwd` is not an absolute path");
   if (!isRoot(cwd)) throw invalid("A session of Skymote has only the directory `/`");
   if (Array.isArray(additionalDirectories) && additionalDirectories.length) throw invalid("Skymote has no other directories");
-  if (Array.isArray(mcpServers) && mcpServers.length) throw invalid("Skymote does not connect to MCP servers");
+  if (Array.isArray(mcpServers) && mcpServers.length && !Object.keys(allowed).length) throw invalid("Skymote does not connect to MCP servers");
 }
 
 /** What the model gets. Links are never opened. The blocks are kept if they say more than the text, so that a replay shows them. */

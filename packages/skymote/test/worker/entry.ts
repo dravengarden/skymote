@@ -70,6 +70,7 @@ export class Session extends RealSession {
     return { tables: names.filter((n) => !/^(_cf_|__miniflare)/.test(n)), alarm: await this.ctx.storage.getAlarm() };
   }
   started() { const refs = this.ctx.storage.sql.exec("SELECT ref FROM sandboxes").toArray().map((r) => String(r["ref"])); return [...started.keys()].filter((op) => refs.includes(op.split(" ")[0]!)); }
+  records() { return this.ctx.storage.sql.exec("SELECT * FROM connection_calls").toArray(); }
   async calls() { return this.ctx.storage.sql.exec("SELECT * FROM calls").toArray(); }
 }
 
@@ -96,6 +97,9 @@ let connection = "";
 export class Connection extends RealConnection {
   readonly #boot = crypto.randomUUID();
   boot() { return this.#boot; }
+  #disabled = false;
+  disable() { this.#disabled = true; }
+  protected override hostTools() { return this.#disabled ? undefined : super.hostTools(); }
   protected override recheckMs = 1500;
   static #broken = false;
   break(broken: boolean) { Connection.#broken = broken; }

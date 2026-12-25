@@ -442,7 +442,7 @@ the socket, or when a delivery finds the Connection gone.
 | `session/prompt` | Answered when the prompt is in the conversation. `idempotencyKey` becomes Pi's operation id, which Pi remembers as long as the session: the same key gives the same answer, also after a restart |
 | Prompt during work | It waits, and joins the run at its next step. Cancel drops it, and its request ends as cancelled. A prompt that was cancelled before it reached the Session never runs |
 | An outcome we do not know | The socket is closed instead of answering with an error, because an error would mean that the prompt did not arrive |
-| Content | Text and links, at most 500,000 characters as JSON. Links are never fetched. Unknown fields are dropped. Anything else is refused, and so are MCP servers |
+| Content | Text and links, at most 500,000 characters as JSON. Links are never fetched. Unknown fields are dropped. Anything else is refused, and so are MCP servers except those allowed by `hostTools` |
 | Working directory | Only `/` |
 | `session/close`, `session/delete` | They end the work. Everybody who watches gets the final state first |
 
@@ -504,6 +504,18 @@ A host decides who and how much, Skymote does the work and keeps to it. The READ
   `access.hosts` at every message and delivery. An object that is awake can see a new configuration up to 5 minutes late.
 - **Only `/acp` and `/host/session`** take such a token. The routes for machines, and those that manage access, refuse it.
 - **A stolen private key** makes its owner any of the host's users until it is removed, within `budgets`.
+
+**Read-only host tools.** A host answers MCP over ACP. Discovery has ten seconds and uses only the server id.
+The session keeps the latest offer and its connection, and separately the definitions installed when a run starts.
+A prompt joining the run keeps its functions. Each read needs the same definition on the latest connection.
+Resuming replaces the offer, even with an empty list. Losing the socket fails reads immediately. A session restart
+can repeat a read with a new request id and the same admission row. Access is checked at send and receipt.
+
+A session runs two reads at once. Waiting counts toward the 30 seconds. Each script has 100 calls, with 64 KiB of
+arguments and 256 KiB per answer. Each server has at most 64 tools and all definitions together fit in 256 KiB.
+Scripts get checked structured data for a declared output schema, otherwise content blocks and optional structured data.
+The call table records names, argument digest, timing, size, outcome and skipped block count. Errors use fixed hints.
+A script can still return what it reads to the model.
 
 ### 12.4 The command
 

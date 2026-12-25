@@ -4,6 +4,7 @@ import assert from "node:assert/strict"; import { spawn, type ChildProcess } fro
 const root = path.resolve(import.meta.dirname, "../../../.."), state = mkdtempSync(path.join(process.env["TMPDIR"] ?? tmpdir(), "skymote-test-"));
 let dev: ChildProcess, log = "";
 export let base = "";
+export const output = () => log;
 const free = () => new Promise<number>((r) => { const s = net.createServer().listen(0, "127.0.0.1", () => { const { port } = s.address() as net.AddressInfo; s.close(() => r(port)); }); });
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export const api = async (method: string, at: string, body?: unknown, token = "test-token") => { const r = await fetch(base + at, { method, headers: { authorization: `Bearer ${token}` }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }); return { status: r.status, ...(await r.json() as Record<string, any>) } as Record<string, any>; };

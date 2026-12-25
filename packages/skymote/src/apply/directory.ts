@@ -1,3 +1,4 @@
+import { settings as hostTools, type HostTools } from "../connections/definitions.ts";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
@@ -14,6 +15,7 @@ export interface Settings {
   readonly budgets: readonly Budget[];
   /** The runner on a machine, through Workers VPC. */
   readonly sandbox?: { readonly vpcService: string; readonly audience: string };
+  readonly hostTools?: HostTools;
   readonly access: { /** How long the token of a machine lasts. */ readonly tokenDays: number; readonly users: readonly { readonly name: string }[]; /** Services that let users in and say what they may spend. */ readonly hosts?: readonly Host[] };
 }
 /** The files of the skills by their path below `skills/`. They are read once, so that what is uploaded is what was shown. */
@@ -64,7 +66,7 @@ function checkHosts(value: unknown, known: readonly string[]): Host[] {
 }
 
 export function checkSettings(value: unknown): Settings {
-  const all = fields(value, "skymote.jsonc", ["name", "model", "budgets", "access"], ["cloudflare", "sandbox"]);
+  const all = fields(value, "skymote.jsonc", ["name", "model", "budgets", "access"], ["cloudflare", "sandbox", "hostTools"]);
   const cloudflare = fields(all["cloudflare"] ?? {}, "`cloudflare`", [], ["profile"]);
   const model = fields(all["model"], "`model`", ["id", "price"]);
   fields(model["price"], "`model.price`", ["input", "cached", "output"]);
@@ -75,13 +77,15 @@ export function checkSettings(value: unknown): Settings {
   if (typeof tokenDays !== "number" || !Number.isInteger(tokenDays) || tokenDays < 1 || tokenDays > 3650) throw new Error("`access.tokenDays` is a whole number from 1 to 3650");
   if (!Array.isArray(users) || users.length !== 1) throw new Error("`access.users` has exactly one user for now");
   const named = users.map((user) => ({ name: text(fields(user, "A user", ["name"])["name"], "The name of a user", USER) }));
+  const checked = hosts === undefined ? undefined : checkHosts(hosts, named.map((u) => u.name));
   return {
     name: text(all["name"], "`name`", /^[a-z][a-z0-9-]{0,39}$/),
     cloudflare: cloudflare["profile"] === undefined ? {} : { profile: text(cloudflare["profile"], "`cloudflare.profile`", /^[\w.-]+$/) },
     model: { id: text(model["id"], "`model.id`", /^@\S+$/), price: checkPrice(model["price"]) },
     budgets: all["budgets"] as Budget[],
     ...(sandbox ? { sandbox: { vpcService: text(sandbox["vpcService"], "`sandbox.vpcService`", /^[0-9a-f-]{36}$/), audience: text(sandbox["audience"], "`sandbox.audience`", /^[\w.:/-]+$/) } } : {}),
-    access: { tokenDays, users: named, ...(hosts === undefined ? {} : { hosts: checkHosts(hosts, named.map((u) => u.name)) }) },
+    access: { tokenDays, users: named, ...(!checked ? {} : { hosts: checked }) },
+    ...(all["hostTools"] === undefined ? {} : { hostTools: hostTools(all["hostTools"], checked?.map(h => h.name) ?? []) }),
   };
 }
 

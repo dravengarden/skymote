@@ -1,0 +1,235 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { claimsFor, signed, testKey } from "../tokens.ts";
+import { Client, type Message } from "./client.ts";
+import { api, base, output, raw, sleep, until } from "./server.ts";
+
+const key = await testKey();
+const token = (sid: string, over: object = {}) => signed(key, claimsFor({ aud: base, sub: "draven", sid, ...over }));
+const place = { cwd: "/", mcpServers: ["books", "weather"].map(name => ({ type: "acp", name, serverId: name + "-id" })) };
+const typed = { type: "object", properties: { count: { type: "integer" } }, required: ["count"] };
+const good = { content: [], structuredContent: { count: 42 } };
+function respond(c: Client, m: Message, result: unknown) { c.send({ jsonrpc: "2.0", id: m.id, result: { result } }); }
+async function provider(sid: string, over: object = {}) {
+  const c = await Client.open(true, await token(sid, over)), calls: Message[] = [];
+  const state = { c, calls, name: "find", read: true, list: true };
+  c.request = m => {
+    if (m.method !== "mcp/message") return false;
+    const p = m.params;
+    assert.equal(p._meta, undefined);
+    assert.equal(p.params._meta["io.modelcontextprotocol/protocolVersion"], "2026-07-28");
+    assert.deepEqual(p.params._meta["io.modelcontextprotocol/clientCapabilities"], {});
+    if (p.method === "tools/list") {
+      assert.equal(p.sessionId, undefined);
+      const books = p.serverId === "books-id";
+      if (state.list) respond(c, m, { tools: [{ name: books ? state.name : "now", inputSchema: { type: "object", properties: { q: { type: "string" } } }, ...(books && { outputSchema: typed }), annotations: { readOnlyHint: state.read } }] });
+    } else calls.push(m);
+    return true;
+  };
+  return state;
+}
+const create = async (c: Client) => (await c.ask("session/new", place)).result.sessionId as string;
+const next = (calls: Message[], n = 0) => until("tool request", async () => calls[n], 5000);
+const run = async (c: Client, id: string, code: string) => {
+  const from = c.log.length;
+  await c.reply(c.prompt(id, "RUN\n" + code));
+  await c.idle(id, from);
+  return c.view(id, from).at(-1)?.["text"] as string;
+};
+const find = "return await tools.books__find({})";
+test("new lists both servers and the first script sees both", async () => {
+  const { c, calls } = await provider("first"), id = await create(c);
+  const result = run(c, id, "return [await tools.books__find({}), await tools.weather__now({})]");
+  const first = await Promise.race([next(calls), result.then(t => { throw new Error(t); })]);
+  assert.equal(first.params.sessionId, id);
+  respond(c, first, good);
+  respond(c, await next(calls, 1), { content: [{ type: "text", text: "sunny" }] });
+  assert.match(await result, /42.*sunny/s);
+});
+
+const resume = (c: Client, sessionId: string) => c.ask("session/resume", { ...place, sessionId });
+const stored = (sid: string, id: string, method: string) => raw("hosted/" + sid + "/" + id + "/" + method);
+const cancelled = (c: Client, m: Message) => until("cancel", async () => c.log.find(r => r.method === "$/cancel_request" && r.params.requestId === m.id), 3000);
+test("only listed hosts with read-only servers get the capability", async () => {
+  const { c } = await provider("disabled");
+  await raw("connection/" + c.name + "/disable");
+  for (const client of [c, await Client.open(), await Client.open(true, await token("other", { iss: "second" }))]) {
+    assert.equal((await client.ask("initialize", { protocolVersion: 2 })).result.capabilities.session.mcp, undefined);
+    assert.equal((await client.ask("session/new", place)).error.code, -32602);
+  }
+  const p = await provider("write");
+  assert.deepEqual((await p.c.ask("initialize", { protocolVersion: 2 })).result.capabilities.session.mcp.acp, {});
+  p.read = false;
+  assert.equal((await p.c.ask("session/new", place)).error.code, -32602);
+});
+
+test("at most two, foreign and repeated replies ignored, size checked", async () => {
+  const { c, calls } = await provider("parallel"), id = await create(c), other = await provider("foreign");
+  const result = run(c, id, "return await Promise.all([1,2,3].map(async () => (await tools.books__find({})).count))");
+  const first = await next(calls), second = await next(calls, 1);
+  const wrong = { ...good, structuredContent: { count: 999 } };
+  respond(other.c, first, wrong);
+  await sleep(200);
+  assert.equal(calls.length, 2);
+  respond(c, first, good); respond(c, first, wrong);
+  respond(c, await next(calls, 2), good); respond(c, second, good);
+  assert.match(await result, /42\D+42\D+42/);
+  const large = run(c, id, find);
+  respond(c, await next(calls, 3), { ...good, data: "x".repeat(262144) });
+  assert.match(await large, /too_large/);
+});
+
+test("leaving fails pending and subsequent reads immediately, no replay", async () => {
+  const { c, calls } = await provider("leave"), id = await create(c), watch = await provider("leave");
+  await resume(watch.c, id); await resume(c, id);
+  const result = run(watch.c, id, find);
+  await next(calls);
+  const at = Date.now();
+  await c.close();
+  assert.match(await result, /unreachable/);
+  assert.ok(Date.now() - at < 1000);
+  const before = Date.now();
+  assert.match(await run(watch.c, id, find), /unreachable/);
+  assert.ok(Date.now() - before < 1000);
+  await resume(watch.c, id);
+  await sleep(200);
+  assert.equal(watch.calls.length, 0);
+});
+
+test("takeover cancels the old client, resume without a server withdraws it", async () => {
+  const { c, calls } = await provider("take"), id = await create(c), other = await provider("take");
+  const result = run(c, id, find), m = await next(calls);
+  await resume(other.c, id);
+  respond(c, m, good);
+  assert.match(await result, /unreachable/);
+  const again = run(c, id, find);
+  respond(other.c, await next(other.calls), good);
+  assert.match(await again, /42/);
+  await c.ask("session/resume", { cwd: "/", sessionId: id });
+  assert.doesNotMatch(await run(c, id, find), /42/);
+  assert.equal(other.calls.length, 1);
+});
+
+test("changed definitions wait for the next run, including after a restart", async () => {
+  const p = await provider("change"), { c, calls } = p, id = await create(c);
+  const result = run(c, id, "try { await tools.books__find({}) } catch {} " + find);
+  await next(calls); p.name = "search";
+  await resume(c, id);
+  assert.match(await result, /incompatible/);
+  await stored("change", id, "restart"); await sleep(300);
+  const again = run(c, id, "return await tools.books__search({})");
+  const m = await next(calls, 1);
+  assert.equal(m.params.params.name, "search");
+  await stored("change", id, "restart");
+  await sleep(300); await stored("change", id, "entries");
+  const replay = await until("replay", async () => calls[2], 15000);
+  assert.notEqual(m.id, replay.id);
+  respond(c, replay, good);
+  assert.match(await again, /42/);
+  const rows = await stored("change", id, "records");
+  assert.equal(rows.filter((r: Message) => r.tool === "search").length, 1);
+});
+
+test("removal during a read discards its answer and stops more requests", async () => {
+  const { c, calls } = await provider("remove"), id = await create(c);
+  const result = run(c, id, find), m = await next(calls);
+  await raw("connection/" + c.name + "/disable");
+  respond(c, m, good);
+  assert.match(await result, /unreachable/);
+  assert.match(await run(c, id, find), /unreachable/);
+  assert.equal(calls.length, 1);
+});
+
+test("close and both forms of deletion cancel the request", async () => {
+  for (const how of ["close", "delete", "host"]) {
+    const { c, calls } = await provider(how), id = await create(c);
+    c.prompt(id, "RUN\n" + find);
+    const m = await next(calls);
+    if (how === "host") assert.equal((await api("DELETE", "/host/session", undefined, await token(how))).status, 200);
+    else assert.ok((await c.ask("session/" + how, { sessionId: id })).result);
+    await cancelled(c, m);
+  }
+});
+
+test("arguments, errors and results stay out of logs and errors", async () => {
+  const { c, calls } = await provider("private"), id = await create(c), marker = "PRIVATE_MARK_123";
+  const result = run(c, id, 'return await tools.books__find({ q: "' + marker + '" })');
+  const m = await next(calls);
+  assert.equal(m.params.params.arguments.q, marker);
+  c.send({ id: m.id, jsonrpc: "2.0", result: { error: { code: -32602, message: marker } } });
+  const text = await result;
+  assert.match(text, /bad_arguments/); assert.ok(!text.includes(marker));
+  const wrong = run(c, id, find);
+  respond(c, await next(calls, 1), { ...good, structuredContent: { count: marker } });
+  const bad = await wrong;
+  assert.match(bad, /unexpected_result/); assert.ok(!bad.includes(marker));
+  assert.ok(!JSON.stringify(await stored("private", id, "records")).includes(marker));
+  const successful = run(c, id, "return (await tools.weather__now({})).content.length");
+  respond(c, await next(calls, 2), { content: [{ type: "text", text: marker }] });
+  assert.match(await successful, /1/);
+  const invalid = await run(c, id, 'return await tools.books__find({ q: { text: "' + marker + '" } })');
+  assert.match(invalid, /bad_arguments/);
+  assert.ok(!invalid.includes(marker));
+  assert.ok(!output().includes(marker));
+});
+
+test("expiry during a read ends it even without an answer", async () => {
+  const watcher = await provider("expire"), id = await create(watcher.c);
+  const exp = Math.floor(Date.now() / 1000) + 3;
+  const { c, calls } = await provider("expire", { exp });
+  await resume(c, id);
+  const result = run(watcher.c, id, find);
+  await next(calls);
+  assert.match(await result, /unreachable/);
+  assert.ok(Date.now() >= exp * 1000);
+  assert.equal(calls.length, 1);
+  await until("expired", async () => c.closed === 4401, 3000);
+});
+
+test("list and call deadlines, late answer, and sleeping after a read", async () => {
+  const idle = await provider("sleeping"), asleep = await create(idle.c);
+  const completed = run(idle.c, asleep, find);
+  respond(idle.c, await next(idle.calls), good);
+  assert.match(await completed, /42/);
+  const boot = await stored("sleeping", asleep, "boot");
+
+  const silent = await provider("silentList");
+  silent.list = false;
+  const { c, calls } = await provider("late"), id = await create(c);
+  const start = Date.now(), list = silent.c.ask("session/new", place), result = run(c, id, find);
+  const m = await next(calls);
+  assert.equal((await list).error.code, -32602);
+  assert.ok(Date.now() - start >= 9900 && Date.now() - start < 12000);
+  assert.ok((await silent.c.new()).length);
+  assert.match(await result, /timeout/);
+  assert.ok(Date.now() - start >= 29900 && Date.now() - start < 33000);
+  await cancelled(c, m);
+  respond(c, m, good);
+  assert.equal((await stored("late", id, "records"))[0].outcome, "timeout");
+  assert.notEqual(await stored("sleeping", asleep, "boot"), boot);
+});
+
+test("another sid cannot discover or change a session offering tools", async () => {
+  const owner = await provider("own"), other = await provider("outside"), id = await create(owner.c);
+  owner.c.prompt(id, "hello");
+  await owner.c.idle(id);
+  const c = other.c;
+  assert.deepEqual((await c.ask("session/list")).result.sessions, []);
+  for (const [method, params] of [
+    ["session/resume", place], ["session/prompt", { prompt: [{ type: "text", text: "other" }] }],
+    ["session/set_title", { title: "other" }], ["_skymote/pin", { pinned: true }],
+  ] as const) assert.equal((await c.ask(method, { sessionId: id, ...params })).error.code, -32002);
+  await c.ask("session/delete", { sessionId: id });
+  assert.equal((await api("GET", "/sessions/" + id, undefined, await token("outside"))).status, 403);
+  assert.equal((await owner.c.ask("session/list")).result.sessions[0].sessionId, id);
+  assert.equal(other.calls.length, 0);
+});
+
+test("cancelling a script cancels the read on the wire", async () => {
+  const { c, calls } = await provider("stop"), id = await create(c);
+  c.prompt(id, "RUN\n" + find);
+  const m = await next(calls);
+  c.send({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: id } });
+  await cancelled(c, m);
+  assert.equal((await c.idle(id)).stopReason, "cancelled");
+});

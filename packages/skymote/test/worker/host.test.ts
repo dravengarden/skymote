@@ -65,6 +65,12 @@ test("a client that was away gets what came after an entry, whole calls included
   }
   for (const wrong of [{ type: "_skymote/after" }, { type: "_skymote/after", entry: "1" }, { type: "_skymote/after", entry: -1 }, { type: "_other" }]) assert.equal((await c.ask("session/resume", { sessionId: id, cwd: "/", replayFrom: wrong }))["error"].code, -32602);
 });
+test("without sandboxes neither the functions nor the prompt know them", async () => {
+  const c = await Client.open(true, await token("noSandbox")), id = await c.new(), say = async (text: string) => { const from = c.log.length; await c.reply(c.prompt(id, text)); await c.idle(id, from); return String(c.view(id, from).at(-1)!["text"]); };
+  const prompt = await say("PROMPT"); assert.match(prompt, /You have no commands and no files/); assert.doesNotMatch(prompt, /sandbox_|sandboxes/i); // Pi calls QuickJS a sandbox
+  assert.match(await say(`RUN\nreturn await tools.sandbox_create({ id: "a" })`), /tools\.sandbox_create does not exist/); assert.match(await say("RUN\nreturn 6 * 7"), /42/);
+  await c.ask("session/delete", { sessionId: id }); await c.close();
+});
 test("a silent script shows that it is alive", async () => {
   const c = await Client.open(true, await token("silent")), id = await c.new(); await c.reply(c.prompt(id, `RUN\nawait tools.sandbox_create({ id: "a" }); await tools.sandbox_exec({ id: "a", command: "sleep 5" }); return 1`)); await c.idle(id);
   const states = c.updates(id).filter((u) => u["sessionUpdate"] === "state_update").map((u) => u["state"]); assert.ok(states.filter((s) => s === "running").length >= 3, String(states)); assert.equal(states.at(-1), "idle");

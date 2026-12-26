@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"; import { test } from "node:test";
-import { memoryStore, scans } from "../../sandbox/test/sqlite.ts"; import { DAY_MS, DIRECTORY_SQL, SessionList } from "../src/sessions.ts";
+import { memoryStore, scans } from "../../sandbox/test/sqlite.ts"; import { DAY_MS, keepMs, DIRECTORY_SQL, SessionList } from "../src/sessions.ts";
 
 const setup = (limits = {}) => { const store = memoryStore(), clock = { now: Date.UTC(2026, 0, 1) }; return { store, clock, list: new SessionList(store, { limits, now: () => clock.now }) }; };
 test("no statement scans or sorts a table", () => { const { store } = setup(); for (const q of Object.values(DIRECTORY_SQL)) assert.deepEqual(scans(store.db, q), [], q); });
@@ -17,4 +17,5 @@ test("a session expires 30 days after its last use, a pinned one does not", () =
   assert.deepEqual(list.expire(a), { at: clock.now + 10 * DAY_MS }); clock.now += 10 * DAY_MS; assert.equal(list.expire(a), "gone"); assert.notEqual(list.expire(b), "gone");
   assert.equal(list.get(a), undefined); assert.equal(list.allowance(a), 0); assert.deepEqual(list.deleting(), [a]); assert.equal(list.page().sessions.length, 1); list.removed(b); list.removed(a); assert.deepEqual(list.deleting(), []); assert.ok(list.get(b));
 });
+test("without a valid setting sessions are kept for 30 days", () => { for (const wrong of [undefined, 0, -1, 1.5, NaN, "1"]) assert.equal(keepMs(wrong), 30 * DAY_MS); assert.equal(keepMs(1), DAY_MS); });
 test("days older than a year are dropped", () => { const { list, clock, store } = setup(); const a = list.create("a").id; list.used(a, 1, 1); clock.now += 400 * DAY_MS; list.used(a, 1, 1); assert.equal(store.sql.exec("SELECT * FROM days").toArray().length, 1); });

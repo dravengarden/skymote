@@ -8,7 +8,7 @@
   "preview_urls": false,
   "limits": { "cpu_ms": 60000 },
   "define": { "SKYMOTE_INSTRUCTIONS": "\"Call the owner captain.\"" },
-  "vars": { "HOST_TOOLS": { "books": { "from": ["matrix"], "about": "Find books." }, "weather": { "from": ["matrix"], "about": "Forecast." } }, "RELEASE": "r1", "HOSTS": [{ "name": "second", "keys": ["6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw"], "users": ["draven"] }, { "name": "matrix", "keys": ["6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw"], "users": ["draven"] }], "OWNER_TOKEN": "test-token", "OWNER": "draven", "MODEL": "@cf/deepseek-ai/deepseek-v4.1-flash-1214",
+  "vars": { "HOST_TOOLS": { "books": { "from": ["matrix"], "about": "Find books." }, "weather": { "from": ["matrix"], "about": "Forecast." } }, "RELEASE": "r1", "KEEP_DAYS": 20, "HOSTS": [{ "name": "second", "keys": ["6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw"], "users": ["draven"] }, { "name": "matrix", "keys": ["6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw"], "users": ["draven"] }], "OWNER_TOKEN": "test-token", "OWNER": "draven", "MODEL": "@cf/deepseek-ai/deepseek-v4.1-flash-1214",
     "PRICE": { "input": 0.3, "cached": 0.006, "output": 1.2 }, "BUDGETS": [{ "window": "7d", "usd": 1000 }] },
   "r2_buckets": [{ "binding": "SKILLS", "bucket_name": "skymote-skills" }],
   "durable_objects": { "bindings": [

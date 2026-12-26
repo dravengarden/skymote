@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"; import { test } from "node:test";
-import { answer, api, raw, sleep, start, until } from "./server.ts";
+import { Client } from "./client.ts"; import { answer, api, output, raw, sleep, start, until } from "./server.ts";
 
 const run = async (code: string) => answer(await start(`RUN\n${code}`));
 
@@ -91,8 +91,21 @@ test("an alarm that arrives after the deletion stores nothing", async () => {
   assert.deepEqual(await raw(`session/${id}/stored`), { tables: [], alarm: null });
 });
 test("an unused session deletes itself", async () => {
-  const id = await start("hi"); await answer(id); assert.ok((await raw("directory/x/age", id, 29 * 86_400_000)).at > Date.now()); assert.equal(await raw("directory/x/age", id, 2 * 86_400_000), "gone");
+  const id = await start("hi"); await answer(id); assert.ok((await raw("directory/x/age", id, 19 * 86_400_000)).at > Date.now()); assert.equal(await raw("directory/x/age", id, 2 * 86_400_000), "gone");
   await until("erased", async () => (await raw(`session/${id}/stored`)).tables.length === 0); assert.equal((await api("GET", `/sessions/${id}`)).status, 404);
+});
+test("after the time was made shorter, the next prompt brings the expiry forward", async () => {
+  const id = await start("hi"); await answer(id); const usual = await raw(`session/${id}/expiresIn`); assert.ok(usual > 19.9 && usual <= 20, String(usual));
+  await raw(`session/${id}/expiryIn`, 90); await api("POST", `/sessions/${id}`, { text: "again" }); await until("moved", async () => (await raw(`session/${id}/expiresIn`)) <= 20);
+  await raw(`session/${id}/expiryIn`, 1); await api("POST", `/sessions/${id}`, { text: "more" }); await until("answer", async () => (await answer(id)) === "more"); assert.ok(await raw(`session/${id}/expiresIn`) <= 1, "an early one stays; the directory moves it");
+});
+test("nothing of a conversation is in the log, also if something fails", async () => {
+  const mark = `PRIVATE_${crypto.randomUUID()}`, id = await start(`RUN\n// ${mark}\nawait tools.sandbox_create({ id: "a" }); await tools.sandbox_write({ id: "a", path: "f", content: "${mark}" }); const r = await tools.sandbox_exec({ id: "a", command: "cat f" }); console.log(r.stdout); await tools.sandbox_exec({ id: "${mark}", command: "x" }).catch(() => {}); throw new Error(r.stdout)`);
+  assert.match(await answer(id), new RegExp(mark)); // it is an answer to the user
+  const c = await Client.open(), acp = await c.new(); await raw(`session/${acp}/failAt`, "directory"); // an error with the text of the prompt, across two objects
+  await c.reply(c.prompt(acp, mark)); await c.idle(acp); assert.equal(c.view(acp).at(-1)!["text"], mark);
+  assert.equal((await api("GET", `/sessions?after=${mark}`)).status, 500); await c.ask(mark); c.send(`{${mark}`); await c.close(); await sleep(500);
+  assert.match(output(), /prompt.*Error/); assert.ok(!output().includes(mark), output().split("\n").filter((l) => l.includes(mark)).join("\n").slice(0, 1500));
 });
 test("what the owner's directory had counted is taken over, once, and nothing is forgotten in a restart", async () => {
   const used = async () => Math.round((await api("GET", "/status"))["budgets"][0].used * 1e6) as number, before = await used();

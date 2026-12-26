@@ -32,7 +32,7 @@ const COMMANDS: Record<string, { args: string; min: number; max: number; options
   list: { args: "", min: 0, max: 0, options: ["after"], about: "sessions, newest first" },
   show: { args: "<session>", min: 1, max: 1, options: ["verbose"], about: "the conversation" },
   stop: { args: "<session>", min: 1, max: 1, options: [], about: "stop its work" },
-  pin: { args: "<session>", min: 1, max: 1, options: [], about: "keep it for ever; others end 30 days after their last use" },
+  pin: { args: "<session>", min: 1, max: 1, options: [], about: "keep it for ever; others end some time after their last use" },
   unpin: { args: "<session>", min: 1, max: 1, options: [], about: "the opposite" },
   rm: { args: "<session>", min: 1, max: 1, options: ["yes"], about: "delete it with everything in it" },
   status: { args: "", min: 0, max: 0, options: [], about: "address, who this machine is, release, and budgets" },

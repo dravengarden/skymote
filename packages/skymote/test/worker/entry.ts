@@ -26,6 +26,10 @@ const machine: SandboxProvider = { ...boxes,
 
 export class Session extends RealSession {
   protected override get limits() { return { ...SESSION_LIMITS, turns: 5, ...(this.ctx.id.name!.includes("~silent/") ? { signMs: 1500 } : {}) }; }
+  protected override get sandboxed() { return super.sandboxed && !this.ctx.id.name!.includes("~noSandbox/"); }
+  /** As if it had been set while sessions were kept longer. */
+  expiryIn(days: number) { this.ctx.storage.sql.exec("UPDATE cf_agents_jobs SET time = ? WHERE id = 'expire'", Date.now() + days * 86_400_000); }
+  expiresIn() { return (Number(this.ctx.storage.sql.exec("SELECT time FROM cf_agents_jobs WHERE id = 'expire'").toArray()[0]!["time"]) - Date.now()) / 86_400_000; }
   protected override model() { return { provider: "faux", id: "scripted" }; }
   protected override provider(): Provider {
     const faux = fauxProvider({ provider: "faux", models: [{ id: "scripted" }] });
@@ -58,7 +62,7 @@ export class Session extends RealSession {
   // Failures on request. They are over after a restart.
   #fail = "";
   failAt(point: string) { this.#fail = point; }
-  override async insert(...args: Parameters<RealSession["insert"]>) { if (this.#fail === "insert") throw new Error("insert fails"); if (this.#fail === "late") { await new Promise((r) => setTimeout(r, 2500)); return { refused: "refused late" }; } return super.insert(...args); }
+  override async insert(...args: Parameters<RealSession["insert"]>) { if (this.#fail === "insert") throw new Error("insert fails"); if (this.#fail === "directory") { this.#fail = ""; await this.env.DIRECTORY.getByName(this.env.OWNER).page(args[0]); } if (this.#fail === "late") { await new Promise((r) => setTimeout(r, 2500)); return { refused: "refused late" }; } return super.insert(...args); }
   hasOffer() { return this.ctx.storage.kv.get("offered") !== undefined; }
   offeredClient() { return this.ctx.storage.kv.get<{ client: string }>("offered")?.client ?? ""; }
   protected override withdrawProvider(client?: string) {

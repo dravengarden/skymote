@@ -2,13 +2,13 @@ import { DurableObject } from "cloudflare:workers";
 import { withDeadline } from "@skymote/sandbox";
 import { Spending } from "./budget.ts";
 import type { Env } from "./env.ts";
-import { DAY_MS, SessionList, type DirectoryLimits, type Expiry } from "./sessions.ts";
+import { DAY_MS, keepMs, SessionList, type DirectoryLimits, type Expiry } from "./sessions.ts";
 
 /** One object per user, named by the user, and one per session of a host, named by `scopeOf`. It alone deletes sessions, so a deletion can always be continued. */
 export class Directory extends DurableObject<Env> {
   protected limits: Partial<DirectoryLimits> = {};
   #list?: SessionList;
-  protected get list() { return (this.#list ??= new SessionList(this.ctx.storage, { limits: this.limits })); }
+  protected get list() { return (this.#list ??= new SessionList(this.ctx.storage, { limits: { expireMs: keepMs(this.env.KEEP_DAYS), ...this.limits } })); }
 
   create(title?: string) { return this.list.create(title); }
   begin(id: string, title: string) { return this.list.begin(id, title) ?? null; }

@@ -287,6 +287,9 @@ from scripts, such as `tools.sandbox_list()`.
   session; the runner trusts our Worker for that.
 - Whoever can deploy that Worker, or controls the Cloudflare account, can run commands in sandboxes, within the limits that
   the machine sets. The way from there to the machine itself is what section 5.2 closes.
+- **Logs hold nothing of a conversation.** An error can quote a prompt, an argument or a result. So `log.ts` replaces the console of the
+  whole Worker: of an error it writes the kind, flags, numeric codes and stack frames, never the message. The runtime logs by itself what is
+  thrown out of an object, so the methods of our objects throw only an error without content. The script Worker keeps no logs.
 - Sandbox keys are random and the runner names directories by their hash, so a request cannot choose a path.
 - A policy answers allow or deny and is asked at every call. A revocation takes effect at the next call; a command
   already running can continue for at most 10 minutes. Stopping the session ends its commands within 2 minutes even
@@ -386,12 +389,12 @@ deleting its whole database. Pi cannot delete a conversation inside a shared dat
 | Data | Removed |
 |---|---|
 | Sandbox | With its session, or after 24 hours without use |
-| Session | 30 days after the last activity, unless pinned; or at once when the user deletes it |
+| Session | 30 days after the last activity, or `sessions.keepDays`, unless pinned; or at once when the user deletes it |
 | Session that never got a prompt | After 1 day. It is not listed |
 | Active minutes per day in the directory, money per hour in the treasury | After 1 year |
 
 **A session cleans up itself.** It has one job at its expiry time. Activity does not move the job, which would cost a
-write each time. When the job runs, it asks the directory, which either marks the session for deletion or answers with
+write each time. Only if `keepDays` became shorter, the next prompt brings it forward. When the job runs, it asks the directory, which either marks the session for deletion or answers with
 the new date. An unused session is therefore woken about once, and nothing searches for expired sessions.
 
 Deleting is a sequence that can be repeated after a crash:

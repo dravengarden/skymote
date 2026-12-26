@@ -33,6 +33,10 @@ export interface Env {
   /** Who else may let users in, see `host.ts`. */
   readonly HOST_TOOLS?: import("./connections/definitions.ts").HostTools;
   readonly HOSTS?: Host[];
+  /** `off`: scripts get no functions for sandboxes. */
+  readonly SANDBOXES?: string;
+  /** A session ends so many days after its last use. */
+  readonly KEEP_DAYS?: number;
   /** How long the token of a machine lasts. */
   readonly TOKEN_DAYS?: number;
   /** Secret, from the time before every machine had its own token. Whoever has it is the owner. */

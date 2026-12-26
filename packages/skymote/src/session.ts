@@ -22,9 +22,9 @@ import { budgetMeta, checkPrice, type Figures, type Refused } from "./budget.ts"
 import type { Env } from "./env.ts";
 import { entriesOf, type End, type Entry } from "./events.ts";
 import { metered, mostOf } from "./meter.ts";
-import { INSTRUCTIONS, ROLE, skillsSection } from "./prompt.ts";
+import { INSTRUCTIONS, roleOf, skillsSection } from "./prompt.ts";
 import { limitScript } from "./script-options.ts";
-import { DIRECTORY_LIMITS } from "./sessions.ts";
+import { DIRECTORY_LIMITS, keepMs } from "./sessions.ts";
 import { isHosted } from "./host.ts";
 import { treasuryOf } from "./treasury.ts";
 import { sandboxExtension } from "./tools.ts";
@@ -42,8 +42,8 @@ class SessionJobs extends LifecycleCapability {
   readonly #started: () => void; readonly #expire: () => Promise<number | undefined>; readonly #told: () => boolean;
   constructor(started: () => void, expire: () => Promise<number | undefined>, told: () => boolean) { super("skymote"); this.#started = started; this.#expire = expire; this.#told = told; }
   override onStart() { this.#started(); }
-  /** The directory knows the real time. If this one is too early, it is moved then. */
-  async ensureExpiry(ms = DIRECTORY_LIMITS.expireMs) { if (!this.lifecycle.jobs.get("expire")) await this.lifecycle.jobs.push({ id: "expire", fn: "expire", time: Date.now() + ms }); }
+  /** The directory knows the real time. If this one is too early, it is moved then. It is too late only after `keepDays` became shorter. */
+  async ensureExpiry(ms: number) { const job = this.lifecycle.jobs.get("expire"); if (!job || job.time > Date.now() + ms) await this.lifecycle.jobs.push({ id: "expire", fn: "expire", time: Date.now() + ms }); }
   /** Wake the object again until `told`. */
   async ensureTold() { await this.lifecycle.jobs.push({ id: "tell", fn: "tell", time: Date.now() + 60_000 }); }
   async told() { if (this.lifecycle.jobs.get("tell")) await this.lifecycle.jobs.cancel("tell"); }
@@ -121,6 +121,7 @@ export class Session extends DurableObject<Env> {
   /** The only provider. The session puts the meter around it. */
   protected provider(): Provider { return this.#workersAI().provider; }
   protected skillSources(): SkillSource[] { return [r2(this.env.SKILLS, this.env.RELEASE === undefined ? {} : { prefix: `releases/${this.env.RELEASE}/skills/` })]; }
+  protected get sandboxed() { return this.env.SANDBOXES !== "off"; }
   protected pools(): Record<string, Pool> {
     const { HAWK, HAWK_TOKEN } = this.env;
     if (HAWK && HAWK_TOKEN) {
@@ -165,7 +166,7 @@ export class Session extends DurableObject<Env> {
     const kv = this.ctx.storage.kv, named = kv.get("begun") ? undefined : await this.#directory().begin(this.#id(), (text.trim().split("\n")[0] ?? "").slice(0, 80));
     if (named === null) return { refused: NO_TIME };
     await this.#open(options.instructions);
-    await this.#jobs.ensureExpiry();
+    await this.#jobs.ensureExpiry(keepMs(this.env.KEEP_DAYS));
     if (named) {
       kv.put("begun", true);
       await this.tell([{ sessionUpdate: "session_info_update", title: named.title, updatedAt: new Date(named.updatedAt).toISOString() }]);
@@ -500,14 +501,14 @@ export class Session extends DurableObject<Env> {
     const tool = codemode.tools![0]!;
     registry.install({
       name: "skymote",
-      sections: [{ key: "role", tag: false, render: () => ROLE }, ...(INSTRUCTIONS ? [{ key: "deployment", render: () => INSTRUCTIONS }] : [])],
+      sections: [{ key: "role", tag: false, render: () => roleOf(this.sandboxed) }, ...(INSTRUCTIONS ? [{ key: "deployment", render: () => INSTRUCTIONS }] : [])],
       hooks: [hook(ToolTask, {
         beforeTool: (call) => call.name === tool.name && !call.parent
           ? { arguments: { ...call.arguments, code: limitScript(String(call.arguments["code"]), { timeoutMs: this.limits.scriptMs, outputTokens: this.limits.scriptOutputTokens }) } } : undefined,
         afterTool: async (call, _result, api) => { if (call.name === tool.name && !call.parent) await this.sandboxes.endScript(String(api.taskId)); return undefined; },
       })],
     });
-    registry.install(sandboxExtension(this.sandboxes, (name, signal) => this.#skillFiles(name, signal)));
+    if (this.sandboxed) registry.install(sandboxExtension(this.sandboxes, (name, signal) => this.#skillFiles(name, signal)));
     registry.install(codemode);
     await this.#installSkills(registry);
     this.#installed = registry;

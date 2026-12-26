@@ -49,7 +49,7 @@ test("settings: comments, trailing commas, and nothing unknown", () => {
   assert.deepEqual(parseJsonc(`{ // a\n "u": "http://x/*y*/,]", /* b, */ "l": [1, 2, ], }`), { u: "http://x/*y*/,]", l: [1, 2] });
   assert.equal(canonical({ b: 1, a: [{ d: 1, c: 2 }] }), `{"a":[{"c":2,"d":1}],"b":1}`);
   const wrong: [object, RegExp][] = [[{ budget: [] }, /unknown field `budget`/], [{ name: "Sky" }, /`name`/], [{ budgets: [] }, /at least one budget/], [{ budgets: [{ window: "7d", usd: 1, extra: 1 }] }, /unknown field `extra`/],
-    [{ access: { users: [] } }, /exactly one/], [{ access: { users: [{ name: "a/b" }] } }, /name of a user/], [{ access: { users: [{ name: "a~b" }] } }, /name of a user/], [{ access: { users: [{ name: "ann" }], host: [] } }, /unknown field `host`/], [{ sandbox: { vpcService: "x", audience: "y" } }, /vpcService/]];
+    [{ sandbox: true }, /`sandbox` is not an object/], [{ sessions: { keepDays: 0 } }, /keepDays` is a whole number/], [{ sessions: { keepDays: "1" } }, /keepDays/], [{ sessions: {} }, /no `keepDays`/], [{ access: { users: [] } }, /exactly one/], [{ access: { users: [{ name: "a/b" }] } }, /name of a user/], [{ access: { users: [{ name: "a~b" }] } }, /name of a user/], [{ access: { users: [{ name: "ann" }], host: [] } }, /unknown field `host`/], [{ sandbox: { vpcService: "x", audience: "y" } }, /vpcService/]];
   for (const [settings, error] of wrong) assert.throws(() => readDirectory(directory({}, settings)), error);
 });
 test("skills: whole, visible, and inside the directory", () => {
@@ -87,6 +87,11 @@ test("the changes are shown against what is deployed", async () => {
   assert.equal(result, "shown"); assert.deepEqual(cloud.log, []);
   assert.match(said, /Access stays as it is/); for (const line of [/~ BUDGETS: .*"usd":5.*\n\s+→ .*"usd":6/, /~ skills\/a\/SKILL.md/, /- skills\/b\/SKILL.md/, /~ instructions.md/]) assert.match(said, line);
   assert.doesNotMatch(said, /MODEL|PRICE|SCRIPT|compatibility|the program|→ skills/);
+});
+test("sessions can be kept shorter, and sandboxes switched off; a deployment that says neither stays as it is", async () => {
+  const cloud = await created(), { changes } = await run(directory({}, { sandbox: false, sessions: { keepDays: 1 } }), cloud);
+  assert.deepEqual(changes, [{ what: "KEEP_DAYS", access: false, to: 1 }, { what: "SANDBOXES", access: false, to: "off" }]);
+  assert.deepEqual((await run(directory(), cloud)).changes, [{ what: "KEEP_DAYS", access: false, from: 1 }, { what: "SANDBOXES", access: false, from: "off" }]);
 });
 test("back to an old release: it is still there and only the main Worker changes", async () => {
   const old = directory({ "skills/a/SKILL.md": skill("a") }), cloud = await created(old), first = cloud.release;

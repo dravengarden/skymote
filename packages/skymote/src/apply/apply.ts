@@ -35,7 +35,7 @@ function workers(root: string, { settings, instructions }: Directory): { main: W
   return {
     script: { ...load("script-worker"), name: `${name}-script` },
     main: { ...load("skymote"), name,
-      vars: { ...(settings.hostTools && { HOST_TOOLS: settings.hostTools }), OWNER: access.users[0]!.name, MODEL: model.id, PRICE: model.price, BUDGETS: budgets, TOKEN_DAYS: access.tokenDays, ...(access.hosts ? { HOSTS: access.hosts } : {}) },
+      vars: { ...(sandbox === false && { SANDBOXES: "off" }), ...(settings.sessions && { KEEP_DAYS: settings.sessions.keepDays }), ...(settings.hostTools && { HOST_TOOLS: settings.hostTools }), OWNER: access.users[0]!.name, MODEL: model.id, PRICE: model.price, BUDGETS: budgets, TOKEN_DAYS: access.tokenDays, ...(access.hosts ? { HOSTS: access.hosts } : {}) },
       r2_buckets: [{ binding: "SKILLS", bucket_name: `${name}-skills` }],
       // Only this Worker's identity is accepted by the runner at the other end.
       ...(sandbox ? { vpc_services: [{ binding: "HAWK", service_id: sandbox.vpcService }], oidc_tokens: [{ binding: "HAWK_TOKEN", audience: sandbox.audience }] } : {}),

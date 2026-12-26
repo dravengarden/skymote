@@ -2,6 +2,8 @@ import type { Store } from "@skymote/sandbox";
 
 export const DAY_MS = 86_400_000;
 export const DIRECTORY_LIMITS = { sessionActiveMs: 60 * 60_000, dayActiveMs: 300 * 60_000, expireMs: 30 * DAY_MS, unusedMs: DAY_MS, keepDaysMs: 365 * DAY_MS, page: 50, deleteBatch: 20 };
+/** `sessions.keepDays` of the deployment. A value that is not valid must not delete anything early. */
+export const keepMs = (days: unknown) => (typeof days === "number" && Number.isInteger(days) && days >= 1 ? days * DAY_MS : DIRECTORY_LIMITS.expireMs);
 export type DirectoryLimits = typeof DIRECTORY_LIMITS;
 export type SessionInfo = { id: string; title: string; createdAt: number; updatedAt: number; pinned: boolean; bytes: number; activeMs: number };
 export type Expiry = "gone" | { readonly at: number };

@@ -13,8 +13,9 @@ export interface Settings {
   readonly cloudflare: { readonly profile?: string };
   readonly model: { readonly id: string; readonly price: Price };
   readonly budgets: readonly Budget[];
-  /** The runner on a machine, through Workers VPC. */
-  readonly sandbox?: { readonly vpcService: string; readonly audience: string };
+  /** The runner on a machine, through Workers VPC. Without it files are only in memory; with `false` there are no sandboxes at all. */
+  readonly sandbox?: { readonly vpcService: string; readonly audience: string } | false;
+  readonly sessions?: { /** How long a session is kept after its last use. */ readonly keepDays: number };
   readonly hostTools?: HostTools;
   readonly access: { /** How long the token of a machine lasts. */ readonly tokenDays: number; readonly users: readonly { readonly name: string }[]; /** Services that let users in and say what they may spend. */ readonly hosts?: readonly Host[] };
 }
@@ -49,6 +50,11 @@ function text(value: unknown, where: string, form: RegExp): string {
   return value;
 }
 
+function days(value: unknown, where: string): number {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 3650) throw new Error(`${where} is a whole number from 1 to 3650`);
+  return value;
+}
+
 /** Part of the names of objects, where `/` and `~` separate. */
 const USER = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 function checkHosts(value: unknown, known: readonly string[]): Host[] {
@@ -66,15 +72,16 @@ function checkHosts(value: unknown, known: readonly string[]): Host[] {
 }
 
 export function checkSettings(value: unknown): Settings {
-  const all = fields(value, "skymote.jsonc", ["name", "model", "budgets", "access"], ["cloudflare", "sandbox", "hostTools"]);
+  const all = fields(value, "skymote.jsonc", ["name", "model", "budgets", "access"], ["cloudflare", "sandbox", "sessions", "hostTools"]);
   const cloudflare = fields(all["cloudflare"] ?? {}, "`cloudflare`", [], ["profile"]);
   const model = fields(all["model"], "`model`", ["id", "price"]);
   fields(model["price"], "`model.price`", ["input", "cached", "output"]);
   checkBudgets(all["budgets"]);
   for (const budget of all["budgets"] as unknown[]) fields(budget, "A budget", ["window", "usd"]);
-  const sandbox = all["sandbox"] === undefined ? undefined : fields(all["sandbox"], "`sandbox`", ["vpcService", "audience"]);
+  const sandbox = all["sandbox"] === undefined || all["sandbox"] === false ? undefined : fields(all["sandbox"], "`sandbox`", ["vpcService", "audience"]);
+  const sessions = all["sessions"] === undefined ? undefined : fields(all["sessions"], "`sessions`", ["keepDays"]);
   const { users, tokenDays = 90, hosts } = fields(all["access"], "`access`", ["users"], ["tokenDays", "hosts"]);
-  if (typeof tokenDays !== "number" || !Number.isInteger(tokenDays) || tokenDays < 1 || tokenDays > 3650) throw new Error("`access.tokenDays` is a whole number from 1 to 3650");
+  const keepDays = sessions && days(sessions["keepDays"], "`sessions.keepDays`");
   if (!Array.isArray(users) || users.length !== 1) throw new Error("`access.users` has exactly one user for now");
   const named = users.map((user) => ({ name: text(fields(user, "A user", ["name"])["name"], "The name of a user", USER) }));
   const checked = hosts === undefined ? undefined : checkHosts(hosts, named.map((u) => u.name));
@@ -83,8 +90,9 @@ export function checkSettings(value: unknown): Settings {
     cloudflare: cloudflare["profile"] === undefined ? {} : { profile: text(cloudflare["profile"], "`cloudflare.profile`", /^[\w.-]+$/) },
     model: { id: text(model["id"], "`model.id`", /^@\S+$/), price: checkPrice(model["price"]) },
     budgets: all["budgets"] as Budget[],
-    ...(sandbox ? { sandbox: { vpcService: text(sandbox["vpcService"], "`sandbox.vpcService`", /^[0-9a-f-]{36}$/), audience: text(sandbox["audience"], "`sandbox.audience`", /^[\w.:/-]+$/) } } : {}),
-    access: { tokenDays, users: named, ...(!checked ? {} : { hosts: checked }) },
+    ...(sandbox ? { sandbox: { vpcService: text(sandbox["vpcService"], "`sandbox.vpcService`", /^[0-9a-f-]{36}$/), audience: text(sandbox["audience"], "`sandbox.audience`", /^[\w.:/-]+$/) } } : all["sandbox"] === false ? { sandbox: false as const } : {}),
+    ...(keepDays === undefined ? {} : { sessions: { keepDays } }),
+    access: { tokenDays: days(tokenDays, "`access.tokenDays`"), users: named, ...(!checked ? {} : { hosts: checked }) },
     ...(all["hostTools"] === undefined ? {} : { hostTools: hostTools(all["hostTools"], checked?.map(h => h.name) ?? []) }),
   };
 }

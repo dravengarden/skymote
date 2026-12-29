@@ -276,8 +276,8 @@ from scripts, such as `tools.sandbox_list()`.
 
 ## 8. Security
 
-- **One owner.** The Worker accepts one bearer token and compares its hash. Whoever has the token is the owner. Other
-  sign-in methods come with stage 3.
+- **One owner, one token per machine.** The Worker stores only the hash of a token, which ends and can be revoked. Services can let the
+  owner in with signed tokens of their own (12.2, 12.3).
 - A script has no network, files, environment or keys. It can only call the functions we give it.
 - Every sandbox call goes through one function: check the principal, ask the policy, check the quota, write an
   audit record, call the provider, record the result. This function lives in the sandbox package, not in a Pi

@@ -1,9 +1,18 @@
 # Skymote
 
-**An agent in the sky, with hands on your own machines.**
+**An agent in the sky, with hands where you need them.** · [Website](https://dravengarden.github.io/skymote/) · [中文](https://dravengarden.github.io/skymote/zh/)
 
-Skymote is a small agent that you deploy to your own Cloudflare account. It keeps working when your laptop is closed. When it needs to run
-something, it does so in a virtual machine on hardware you own, over a tunnel that needs no open port.
+Skymote is a small agent that you deploy to your own Cloudflare account. It keeps working when your laptop is closed. It does its work in
+sandboxes, and they can be in different places:
+
+| Where | Sandbox | |
+|---|---|---|
+| Your server | Linux virtual machines, over a tunnel that needs no open port | Works today, with one server |
+| Cloudflare | Linux containers | Planned |
+| Hosted services | Such as E2B | Planned |
+| Your Mac | macOS and Xcode | Planned |
+
+Here it uses three sandboxes on one server:
 
 ```console
 $ skymote ask 'Clone sindresorhus/is, slugify and p-map from GitHub, each in a sandbox of its own,
@@ -95,6 +104,7 @@ You need [Nix](https://nixos.org/download/), a Cloudflare account with the Worke
 
 ## Limits today
 
+- One place for sandboxes per deployment: a server of yours.
 - One user per deployment. Several machines and services can act for that user.
 - Models from Workers AI only.
 - Sandboxes with commands need NixOS on x86-64.
@@ -122,4 +132,8 @@ npm run check                                   # types, unit tests, and the rea
 nix build .#checks.x86_64-linux.machine         # the runner in a virtual machine, attacked from inside
 ```
 
-The website is in [`site/`](site/): plain HTML and CSS, without a build.
+The website is in [`site/`](site/): plain files, without a build, in English and Chinese. A push to `main` publishes it.
+
+## License
+
+[Apache 2.0](LICENSE). The fonts in `site/fonts/` are under the SIL Open Font License.

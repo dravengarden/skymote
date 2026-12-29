@@ -1,6 +1,6 @@
 # Downloads in sandboxes
 
-Status: built and tested in a virtual machine on 2026-12-24, not yet active on Hawk. The first version of this design was
+Status: active on Hawk since 2026-12-24. The first version of this design was
 reviewed twice: security by Claude Opus, function and reliability by Astra 6.3 Max. Both asked for changes, which are made.
 
 **Goal.** `npm install` and `git clone` of public repositories work in a sandbox. Nothing else becomes reachable. Files cannot

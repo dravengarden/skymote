@@ -1,13 +1,14 @@
 {
   "name": "skymote-workspace",
   "private": true,
+  "license": "Apache-2.0",
   "type": "module",
   "workspaces": [
     "packages/*"
   ],
   "scripts": {
     "typecheck": "tsc -p .",
-    "test": "node --test 'packages/*/test/*.test.ts'",
+    "test": "node --test 'packages/*/test/*.test.ts' test/*.test.ts",
     "test:worker": "node --test --test-concurrency=1 'packages/skymote/test/worker/*.test.ts'",
     "check": "npm run typecheck && npm test && npm run test:worker"
   },

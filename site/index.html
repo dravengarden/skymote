@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Skymote: an agent in the sky, with hands on your own machines</title>
+<meta name="description" content="A small agent that runs in your own Cloudflare account and works in virtual machines on hardware you own.">
+<meta property="og:title" content="Skymote">
+<meta property="og:description" content="An agent in the sky, with hands on your own machines.">
+<meta property="og:type" content="website">
+<meta name="theme-color" content="#a9d3ee" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#070d1c" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="mote.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/familjen-grotesk.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="styles.css">
+<script src="theme.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<div class="sky">
+  <header class="bar wrap">
+    <a class="name" href="#main"><img src="mote.svg" alt="" width="22" height="22">Skymote</a>
+    <nav aria-label="Main">
+      <a class="wide" href="#how">How it works</a>
+      <a class="wide" href="#safety">Safety</a>
+      <a href="#start">Get started</a>
+      <a href="https://github.com/dravengarden/skymote">GitHub</a>
+      <button type="button" id="theme" hidden></button>
+    </nav>
+  </header>
+
+  <main id="main" class="hero wrap">
+    <h1>An agent in the sky, with hands on your own machines</h1>
+    <p class="lede">Skymote runs in your Cloudflare account and keeps working when your laptop is closed. Its commands run in virtual machines on hardware you own.</p>
+    <p class="actions"><a class="button" href="#start">Set up your own</a><a class="plain" href="#run">See a real run</a></p>
+  </main>
+
+  <div class="scene wrap" role="img" aria-label="One session on Cloudflare controls three virtual machines on your own hardware at the same time.">
+    <div class="drop"><span class="mote"></span><span class="tag">one session,<br>on Cloudflare</span></div>
+    <svg viewBox="0 0 600 100" preserveAspectRatio="none" aria-hidden="true">
+      <g class="thread"><path d="M468 0C468 70 100 30 100 100"/><path d="M468 0C468 60 300 40 300 100"/><path d="M468 0C468 50 500 50 500 100"/></g>
+      <g class="pulse"><path pathLength="1" d="M468 0C468 70 100 30 100 100"/><path pathLength="1" d="M468 0C468 60 300 40 300 100"/><path pathLength="1" d="M468 0C468 50 500 50 500 100"/></g>
+    </svg>
+    <div class="machines" aria-hidden="true">
+      <div><b>is</b><span>files=19</span><span>version=<wbr>8.1.0</span></div>
+      <div><b>slugify</b><span>files=13</span><span>version=<wbr>4.0.1</span></div>
+      <div><b>p-map</b><span>files=17</span><span>version=<wbr>7.1.2</span></div>
+    </div>
+  </div>
+</div>
+
+<section class="ground" id="run">
+  <div class="wrap">
+    <h2>One question, three machines, 13.5 seconds</h2>
+    <p class="intro">The picture above is a real session. This is what was asked, what the model wrote, and what came back.</p>
+    <div class="run">
+      <div>
+        <h3>Asked</h3>
+        <p class="ask">Clone sindresorhus/is, slugify and p-map from GitHub, each in a sandbox of its own, in parallel. Tell me for each: tracked files, version, last commit date.</p>
+        <h3>Answered</h3>
+        <div class="scroll" tabindex="0" role="region" aria-label="Answer"><table>
+          <thead><tr><th>Repo</th><th>Files</th><th>Version</th><th>Last commit</th></tr></thead>
+          <tbody>
+            <tr><td>is</td><td>19</td><td>8.1.0</td><td>2026-12-24</td></tr>
+            <tr><td>slugify</td><td>13</td><td>4.0.1</td><td>2026-11-09</td></tr>
+            <tr><td>p-map</td><td>17</td><td>7.1.2</td><td>2026-12-05</td></tr>
+          </tbody></table></div>
+        <p class="note">The model cost $0.0012. The question and the script are slightly shortened. A second, short script then checked the result.</p>
+      </div>
+      <div>
+        <h3>Written by the model</h3>
+<pre tabindex="0"><code>const names = ["is", "slugify", "p-map"];
+
+await Promise.all(names.map((id) =&gt;
+  tools.sandbox_create({ id })));
+
+return await Promise.all(names.map((id) =&gt;
+  tools.sandbox_exec({
+    id,
+    command: `set -e
+      git clone --quiet \
+        https://github.com/sindresorhus/${id} repo
+      cd repo
+      echo "files=$(git ls-files | wc -l)"
+      echo "version=$(node -p \
+        "require('./package.json').version")"
+      echo "date=$(git log -1 --format=%cI)"`,
+  })));</code></pre>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="how">
+  <div class="wrap">
+    <h2>The model has one tool: it writes JavaScript</h2>
+    <p class="intro">Everything else is a function that the script calls. A script can loop, filter and run work in parallel, and only what it returns goes back to the model. Every command takes the same way down.</p>
+    <div class="way">
+      <div class="above">
+        <h3>Your Cloudflare account</h3>
+        <ol>
+          <li><b>Session</b><p>Keeps the conversation in a database of its own. It sleeps when there is nothing to do.</p></li>
+          <li><b>Script</b><p>Runs in QuickJS, in a separate Worker. It has no network, no files and no secrets.</p></li>
+          <li><b>Check</b><p>Every sandbox call is checked against the limits and recorded before it goes out.</p></li>
+        </ol>
+      </div>
+      <p class="tunnel"><span>A tunnel, opened from your side. Your machine needs no open port.</span></p>
+      <div class="below">
+        <h3>Your machine</h3>
+        <ol start="4">
+          <li><b>Runner</b><p>Accepts only your Worker, by a token that Cloudflare signs. It never starts the same command twice.</p></li>
+          <li><b>Virtual machine</b><p>One for each sandbox, started in about 0.3 seconds. After a minute without use only its disk remains.</p></li>
+        </ol>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="failures">
+  <div class="wrap split">
+    <div>
+      <h2>Interruptions are part of the plan</h2>
+      <p class="intro">We caused each of these on the running system, or in a test machine before it went live.</p>
+    </div>
+    <dl class="cases">
+      <div><dt>The session loses its connection during a command</dt><dd>The command goes on. The session comes back, asks for the same command and gets its result.</dd></div>
+      <div><dt>A new release goes out in the middle</dt><dd>The same: the command runs once and gives its result.</dd></div>
+      <div><dt>The runner is killed</dt><dd>No process is left behind. The command is reported as lost and not started again. The sandbox still works.</dd></div>
+      <div><dt>Your machine is cut off</dt><dd>The command is stopped after two minutes, and its virtual machine ends a minute later.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<section id="safety">
+  <div class="wrap">
+    <h2>It treats its own commands as hostile</h2>
+    <p class="intro">A web page or a package can mislead a model. So a sandbox is built as if whatever runs in it wants to get out.</p>
+    <div class="split even">
+      <div>
+        <h3>What stands in the way</h3>
+        <ul>
+          <li>Each sandbox is a Firecracker virtual machine with its own kernel and disk.</li>
+          <li>It has no network device. You can allow read-only downloads of public npm packages and GitHub repositories.</li>
+          <li>The program that runs the machine can write only to its own disk and connect to nothing.</li>
+          <li>The runner has no network either, and the tunnel reaches only Cloudflare and the runner.</li>
+          <li>Each of your computers has its own token, which expires and can be revoked.</li>
+        </ul>
+      </div>
+      <div>
+        <h3>What remains</h3>
+        <ul>
+          <li>A bug in KVM itself, or a side channel of the processor.</li>
+          <li>With downloads allowed, a slow hidden way out. Keep secrets out of such a sandbox.</li>
+          <li>Whoever controls your Cloudflare account can run commands in the sandboxes.</li>
+        </ul>
+        <p>This is enough for your own agent. It is not meant for renting out to strangers. <a href="https://github.com/dravengarden/skymote/blob/main/docs/design.md#52-one-virtual-machine-per-sandbox">Read the threat model</a></p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="cost">
+  <div class="wrap split">
+    <div>
+      <h2>It keeps to a budget</h2>
+      <p>Set as many time windows as you like. Before each request to the model, Skymote reserves the highest cost it expects. Sessions that run at the same time share the budget, and when it is used up, new prompts are refused.</p>
+      <p>Costs are estimated from list prices, so the bill can differ a little. Beyond the model you need the Workers Paid plan, $5 a month. We expect normal use to stay within what it includes.</p>
+    </div>
+<pre tabindex="0"><code>"budgets": [
+  { "window": "7d",  "usd": 5 },
+  { "window": "30d", "usd": 10 }
+]
+
+<span class="prompt">$</span> skymote status
+  7d  $0.0274 of $5.00, $4.9726 left
+ 30d  $0.0274 of $10.00, $9.9726 left</code></pre>
+  </div>
+</section>
+
+<section id="start">
+  <div class="wrap">
+    <h2>Set up your own</h2>
+    <p class="intro">You need Nix, a Cloudflare account with the Workers Paid plan, and a login with <code>wrangler login</code>.</p>
+    <ol class="steps">
+      <li><div><h3>Describe it</h3><p>One file holds the whole deployment. Add <code>instructions.md</code> and skills if you like.</p></div>
+<pre tabindex="0"><code><i>// my-skymote/skymote.jsonc</i>
+{
+  "name": "skymote",
+  "model": {
+    "id": "@cf/deepseek-ai/deepseek-v4.1-flash-1214",
+    <i>// dollars per million tokens</i>
+    "price": { "input": 0.3, "cached": 0.006, "output": 1.2 }
+  },
+  "budgets": [{ "window": "7d", "usd": 5 }],
+  "access": { "users": [{ "name": "me" }] }
+}</code></pre></li>
+      <li><div><h3>Deploy it</h3><p>You see every change before anything happens.</p></div>
+<pre tabindex="0"><code>alias skymote='nix run github:dravengarden/skymote#skymote --'
+skymote apply my-skymote</code></pre></li>
+      <li><div><h3>Ask something</h3><p>This computer gets its own token first.</p></div>
+<pre tabindex="0"><code>skymote machines add laptop --save \
+  -C my-skymote --url https://&lt;address of the Worker&gt;
+skymote ask "What can you do?"</code></pre></li>
+      <li><div><h3>Give it hands</h3><p>To run commands it needs an x86-64 NixOS machine with KVM. <a href="https://github.com/dravengarden/skymote/blob/main/docs/runner.md">Connect a machine</a></p></div>
+<pre tabindex="0"><code>services.skymote-runner = {
+  enable = true;
+  <i># who may send commands, and the tunnel: see the guide</i>
+};</code></pre></li>
+    </ol>
+
+    <h2 class="later">Use it from anywhere</h2>
+    <dl class="cases">
+      <div><dt>From a terminal</dt><dd>Ask, stop, or come back later with <code>skymote wait</code>. <a href="https://github.com/dravengarden/skymote/blob/main/docs/command.md">The command</a></dd></div>
+      <div><dt>From scripts and other agents</dt><dd>Every command has <code>--json</code>, with fixed exit codes and no questions.</dd></div>
+      <div><dt>From another client</dt><dd>It speaks version 2 of the <a href="https://agentclientprotocol.com">Agent Client Protocol</a> over WebSocket.</dd></div>
+      <div><dt>From a service with its own users</dt><dd>The service signs in its users and sets what each session may spend. <a href="https://github.com/dravengarden/skymote/blob/main/docs/hosts.md">Hosts</a></dd></div>
+    </dl>
+  </div>
+</section>
+
+<footer class="ground">
+  <div class="wrap">
+    <p>Skymote is young. Today it has one user per deployment, uses models from Workers AI, and has no web interface.</p>
+    <p><a href="https://github.com/dravengarden/skymote#readme">Documentation</a> <a href="https://github.com/dravengarden/skymote/blob/main/docs/design.md">Design</a> <a href="https://github.com/earendil-works/pi">Built on Pi Durable</a></p>
+  </div>
+</footer>
+</body>
+</html>

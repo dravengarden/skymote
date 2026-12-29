@@ -469,7 +469,7 @@ After a run that failed, prompts that wait still run (`afterFailedRun: "continue
 
 ### 12.1 Deployment
 
-`skymote apply <directory>` deploys what a directory says. The README describes the use; the reasons are:
+`skymote apply <directory>` deploys what a directory says. [Deploy](deploy.md) describes the use; the reasons are:
 
 - **The live Worker is the record.** Its variable `RELEASE` names the running release, and its bindings are compared directly, so a
   change made in the dashboard is found. There is no second record that could be wrong.
@@ -497,7 +497,7 @@ asks again before it handles any message, and before it sends something if the l
 
 ### 12.3 Hosts
 
-A host decides who and how much, Skymote does the work and keeps to it. The README has the contract; the reasons are:
+A host decides who and how much, Skymote does the work and keeps to it. [Hosts](hosts.md) has the contract; the reasons are:
 
 - **Every `sid` has its own objects,** called `<host>~<user>~<sid>`. A token therefore cannot name the conversation of another one, and no
   operation has to remember to compare. Names of hosts and users contain neither `~` nor `/`, so these never meet the objects of a user. The price: the limit

@@ -1,142 +1,125 @@
-# skymote
+# Skymote
 
-A tiny agent harness in the sky, with hands on your own machines.
+**An agent in the sky, with hands on your own machines.**
 
-One loop ([Pi Durable](https://github.com/earendil-works/pi)), one tool (JavaScript in QuickJS), any sandbox. It runs on
-Cloudflare Durable Objects and reaches your machines through Cloudflare Tunnel.
+Skymote is a small agent that you deploy to your own Cloudflare account. It keeps working when your laptop is closed. When it needs to run
+something, it does so in a virtual machine on hardware you own, over a tunnel that needs no open port.
 
-Status: stage 2. Commands run in virtual machines on Hawk, without a network. They can
-download public npm packages and GitHub repositories through a [read-only gateway](docs/downloads.md). See [the design](docs/design.md) and the
-results of [stage 0](docs/stage-0.md), [stage 1](docs/stage-1.md) and [stage 2](docs/stage-2.md).
+```console
+$ skymote ask 'Clone sindresorhus/is, slugify and p-map from GitHub, each in a sandbox of its own,
+  in parallel. Tell me for each: tracked files, version, last commit date.'
 
-## Use
+All three cloned in parallel, each in its own sandbox:
 
-```bash
-nix run github:dravengarden/skymote#skymote -- help     # or npm install --ignore-scripts, and packages/skymote/bin/skymote.ts
-
-skymote ask "What can you do?"          # a new session; -s <id> continues one, -v shows the scripts
-skymote list                            # also: show, wait, stop, pin, unpin, rm
-skymote status                          # who this machine is, and the money spent on the model
+| Repo                  | Tracked files | Version | Last commit date |
+|-----------------------|---------------|---------|------------------|
+| sindresorhus/is       | 19            | 8.1.0   | 2026-12-24       |
+| sindresorhus/slugify  | 13            | 4.0.1   | 2026-11-09       |
+| sindresorhus/p-map    | 17            | 7.1.2   | 2026-12-05       |
 ```
 
-### For programs and agents
+This is a real run, slightly shortened. It took 13.5 seconds, and the model cost $0.0012.
 
-Every command takes `--json`. Then stdout has exactly one JSON value, also after a failure:
-`{"error":{"code":"confirmation_needed","message":"…","hint":"…"}}`. Progress goes to stderr. `skymote help --json` lists all commands and options.
+## How it works
 
-| Exit code | Meaning |
+The model has a single tool: it writes JavaScript. Everything else is a function that the script calls, so one step can start three machines,
+run a command in each, and return only what matters.
+
+```js
+const names = ["is", "slugify", "p-map"];
+await Promise.all(names.map((id) => tools.sandbox_create({ id })));
+return await Promise.all(names.map((id) =>
+  tools.sandbox_exec({ id, command: `git clone --quiet https://github.com/sindresorhus/${id} repo && …` })));
+```
+
+```text
+ Cloudflare     you ──▶ session ──▶ script ──▶ quota and record
+                        keeps the   QuickJS: no network,    │
+                        conversation files or secrets       │
+ ───────────────────────────────────────────────────────────┼── tunnel, opened from your side
+ your machine                      virtual machines ◀── runner
+                                   one per sandbox      checks a signed token
+```
+
+- **It survives interruptions.** A command keeps running while the session restarts or a new release goes out, and it is never started twice.
+- **It treats its own commands as hostile.** Each sandbox has its own kernel and disk, and no network device. You can allow
+  read-only downloads from npm and GitHub.
+- **It keeps to a budget.** You set limits such as $5 a week for the model. The highest expected cost of each request is reserved before it is
+  sent. This is an estimate from list prices, so the bill can differ a little.
+- **It sleeps when idle.** Beyond the $5 Workers Paid plan and the model, normal use is expected to cost nothing extra.
+
+The loop is [Pi Durable](https://github.com/earendil-works/pi), on Cloudflare Durable Objects.
+
+## Get started
+
+You need [Nix](https://nixos.org/download/), a Cloudflare account with the Workers Paid plan, and a login with `wrangler login`.
+
+1. Describe your deployment in `my-skymote/skymote.jsonc`:
+
+   ```jsonc
+   {
+     "name": "skymote",
+     "model": {
+       "id": "@cf/deepseek-ai/deepseek-v4.1-flash-1214",
+       "price": { "input": 0.3, "cached": 0.006, "output": 1.2 }   // dollars per million tokens; check the current price
+     },
+     "budgets": [{ "window": "7d", "usd": 5 }],
+     "access": { "users": [{ "name": "me" }] }
+   }
+   ```
+
+2. Deploy it. The command shows every change and asks first.
+
+   ```bash
+   alias skymote='nix run github:dravengarden/skymote#skymote --'
+   skymote apply my-skymote
+   ```
+
+3. Give this computer its own token, and ask something:
+
+   ```bash
+   skymote machines add laptop --save -C my-skymote --url https://<address of the Worker>
+   skymote ask "What can you do?"
+   ```
+
+4. To let it run commands, [connect a machine](docs/runner.md). This takes an x86-64 NixOS machine with KVM.
+
+## Use it from anywhere
+
+| From | How |
 |---|---|
-| 0 | Done |
-| 1 | Failed; see `error.code` |
-| 2 | Wrong use. Nothing was sent |
-| 3 | A confirmation is needed, and nothing was changed |
-| 4 | This machine has no access |
-| 5 | `--timeout` is over, but the session goes on. Continue with `skymote wait <id>` |
+| A terminal | `skymote ask`, `list`, `show`, `wait`, `stop`. See [the command](docs/command.md) |
+| Scripts and other agents | `--json` on every command, with fixed exit codes and no questions |
+| Another client | [Agent Client Protocol](https://agentclientprotocol.com) v2 at `wss://<address>/acp` |
+| A service with its own users | Signed tokens with a spending limit for each session. See [hosts](docs/hosts.md) |
 
-It never waits for an answer from a keyboard with `--json` or without a terminal. Unknown words are errors and do not become a prompt.
+## Limits today
 
-### Machines
+- One user per deployment. Several machines and services can act for that user.
+- Models from Workers AI only.
+- Sandboxes with commands need NixOS on x86-64.
+- The sandboxes are built for your own agent, which may have been misled. They are not for renting out to strangers.
+- There is no web interface.
 
-Each machine has its own token, which ends after `tokenDays` and can be revoked. To add one takes the login of Wrangler, so a token cannot
-create another. The token is never shown unless `--print` says so.
+## Documentation
 
-```bash
-skymote machines add hawk --save -C my-skymote --url https://<address>      # this machine
-skymote machines add falcon --print -C my-skymote | ssh falcon skymote login --url https://<address>
-skymote machines                                                            # who has access, and when it was last used
-skymote machines revoke falcon
-```
-
-A revoked machine can do nothing more from its next message on, and after at most a minute nothing is sent to it. The command keeps address and
-token in `~/.config/skymote/`, or takes them from `SKYMOTE_URL` and `SKYMOTE_TOKEN`.
-
-Any client of the [Agent Client Protocol](https://agentclientprotocol.com) v2 that supports WebSocket works, too, at
-`wss://<address>/acp` with such a token. With `acp-cli`: `acp-cli servers add skymote wss://<address>/acp`.
-
-### Hosts
-
-A host is a service with users of its own, such as Matrix, that lets them use Skymote and decides how much each may spend. List its
-public key under `access.hosts`. It then signs a JWT (Ed25519, `alg` `EdDSA`) for each of its sessions:
-
-| Claim | Meaning |
+| | |
 |---|---|
-| `iss`, `aud` | Name of the host, and the origin of this Skymote |
-| `sub` | One of the host's `users` |
-| `sid` | The host's session, 1 to 64 letters, digits, `_` or `-`. The token reaches the conversations of this one only |
-| `rev` | A number from 1, higher whenever `spend` changes. A lower one than before changes nothing |
-| `spend` | What this `sid` may cost in total since it began, in millionths of a dollar |
-| `iat`, `exp` | At most 15 minutes apart |
-
-- `wss://<address>/acp` works as for a machine, until `exp`. The request `_skymote/authorize` with a newer `token` for the same `sid` extends it. A
-  running agent goes on without any connection.
-- `POST /host/session` applies the token and returns `{ rev, spend, used, reserved }`. `DELETE` also deletes the conversations of the `sid`. What
-  they have cost stays recorded, and can still rise a little while the last request ends.
-- `reserved` belongs to requests that run, or whose cost never became known. It counts like `used`. Before each request the highest possible cost is
-  reserved, about $0.04 at $1.20 per million output tokens. **With less than that left in `spend`, every prompt is refused.**
-- `usage_update` has the cost of the conversation, and the figures of the `sid` in `_meta["skymote/spending"]`. Several conversations can tell them in any
-  order: the highest `rev`, and in it the highest `used`, is the newest. If money is missing, `_meta["skymote/budget"]`
-  is `{ "scope": "session" }`, or `"deployment"` if the host cannot help.
-- Updates carry `_meta["skymote/entry"]`. After an interruption, `session/resume` with `replayFrom: { "type": "_skymote/after", "entry": <last> }` tells
-  what came later. It begins at the prompt before that entry, so some updates come again, with the same ids.
-
-### Read-only tools from a host
-
-A deployment can let a host offer functions to scripts. Add this top-level setting to `skymote.jsonc` for a host already in
-`access.hosts`. Any change needs `--allow-access-change`.
-
-```json
-"hostTools": { "books": { "from": ["build-host"], "about": "Find books and loans." } }
-```
-
-Only these hosts see `session.mcp.acp`. In `session/new` or `session/resume` they may give
-`mcpServers: [{ "type": "acp", "name": "books", "serverId": "library" }]` and must answer requests on the same socket
-while opening the session. Each tool needs `annotations.readOnlyHint: true`. Only allow a host you trust to honor that
-promise and to receive script arguments. For a tool named `find`, a script calls `tools.books__find({...})`.
-To continue without the tools, resume with no servers. Machine tokens cannot supply tools.
+| [Deploy](docs/deploy.md) | All settings, plans for agents, going back |
+| [Connect a machine](docs/runner.md) | Tunnel, NixOS module, limits |
+| [The command](docs/command.md) | JSON output, exit codes, machines and tokens |
+| [Hosts](docs/hosts.md) | Let a service offer Skymote to its users |
+| [Downloads](docs/downloads.md) | What the npm and GitHub gateway allows, and what remains risky |
+| [Design](docs/design.md) | Why it is built like this, quotas, threat model |
+| Test results | [Stage 0](docs/stage-0.md), [stage 1](docs/stage-1.md), [stage 2](docs/stage-2.md) |
 
 ## Develop
 
-Run everything in `nix develop`. `npm run check` runs the type check, the unit tests, and the real Workers locally with a
-scripted model, including crashes.
-
-## Deploy
-
-A directory describes a deployment, and one command makes it true:
-
-```
-my-skymote/
-├── skymote.jsonc             # settings
-├── instructions.md           # optional, for the agent
-└── skills/<name>/SKILL.md    # optional, with other files beside it
-```
-
-```jsonc
-{
-  "name": "skymote",                        // of the Worker; the script Worker and the bucket are named after it
-  "cloudflare": { "profile": "me" },        // optional: the profile of Wrangler
-  "model": { "id": "@cf/...", "price": { "input": 0.3, "cached": 0.006, "output": 1.2 } },   // dollars per million tokens
-  "budgets": [{ "window": "30d", "usd": 10 }],
-  "sandbox": { "vpcService": "...", "audience": "..." },   // optional: a runner behind Cloudflare Tunnel. Without it files are only in memory; `false`: no sandboxes
-  "sessions": { "keepDays": 30 },           // optional: a session is deleted so many days after its last use, unless it is pinned
-  "access": { "users": [{ "name": "me" }], "tokenDays": 90,   // exactly one user for now
-    "hosts": [{ "name": "matrix", "keys": ["<Ed25519 public key, base64url>"], "users": ["me"] }] }   // optional; two keys at most, to change them
-}
-```
-
 ```bash
-skymote apply my-skymote             # shows the changes and asks
-skymote apply my-skymote --dry-run   # only shows them, and names them as a plan
-skymote apply my-skymote --plan <id> # deploys exactly that plan, or nothing
+nix develop
+npm install --ignore-scripts
+npm run check                                   # types, unit tests, and the real Workers locally with a scripted model
+nix build .#checks.x86_64-linux.machine         # the runner in a virtual machine, attacked from inside
 ```
 
-- `--plan` is for agents: show the changes to the owner, and deploy what they have seen. It is refused if the directory, Skymote or the live
-  Worker has changed since. Changes of who has access need `--allow-access-change` in any case.
-- A new deployment lets nobody in until a machine is added.
-- Skills go to `releases/<release>/` in the bucket, and the Worker is switched last. If anything fails before that, the
-  old release goes on; run it again. Old releases stay.
-- A shorter `keepDays` counts for a session from its next prompt. One that is not used again can stay as long as was set before, so delete
-  it if it has to go. Cloudflare can restore deleted data for 30 days, for whoever may deploy the Worker.
-- `"sandbox": false` does not remove sandboxes that exist. Their machine does, after 24 hours without use.
-- To go back, apply the older directory. Never deploy `packages/*/wrangler.jsonc` directly: they are incomplete.
-- A new version of the script Worker gets a new name, and the one it replaces is deleted; it stores nothing. Deploy when no session is
-  busy: scripts can fail during the switch, and for some minutes in sessions that are awake.
+The website is in [`site/`](site/): plain HTML and CSS, without a build.

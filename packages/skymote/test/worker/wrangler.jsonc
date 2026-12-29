@@ -17,12 +17,14 @@
     { "name": "CONNECTION", "class_name": "Connection" },
     { "name": "ACCESS", "class_name": "Access" },
     { "name": "TREASURY", "class_name": "Treasury" },
+    { "name": "BOX", "class_name": "Box" },
     { "name": "SCRIPT", "class_name": "CodemodeSandbox", "script_name": "skymote-script" }
   ] },
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["Session", "Directory"] },
     { "tag": "v2", "new_sqlite_classes": ["Connection"] },
     { "tag": "v3", "new_sqlite_classes": ["Access"] },
-    { "tag": "v4", "new_sqlite_classes": ["Treasury"] }
+    { "tag": "v4", "new_sqlite_classes": ["Treasury"] },
+    { "tag": "v5", "new_sqlite_classes": ["Box"] }
   ]
 }

@@ -1,7 +1,9 @@
 import type { CodemodeRemote } from "@earendil-works/pi-codemode/portable";
 import type { Access } from "./access.ts";
 import type { Connection } from "./acp/connection.ts";
+import type { Box } from "./box.ts";
 import type { Budget, Price } from "./budget.ts";
+import type { PoolSetting } from "./pool-setting.ts";
 import type { Directory } from "./directory.ts";
 import type { Host } from "./host.ts";
 import type { Session } from "./session.ts";
@@ -20,9 +22,8 @@ export interface Env {
   readonly SCRIPT: { getByName(name: string): CodemodeRemote };
   readonly AI: Ai;
   readonly SKILLS: R2Bucket;
-  /** The runner on our machine through Workers VPC, and the identity it accepts. Without them files are only in memory. */
-  readonly HAWK?: Fetcher;
-  readonly HAWK_TOKEN?: OidcTokenBinding;
+  /** One object per container, see `box.ts`. It has one only if a pool of `SANDBOXES` needs them. */
+  readonly BOX: DurableObjectNamespace<Box>;
   readonly MODEL: string;
   /** What `MODEL` costs, and how much may be spent. See `budget.ts`; without valid values nothing is sent to the model. */
   readonly PRICE: Price;
@@ -33,8 +34,8 @@ export interface Env {
   /** Who else may let users in, see `host.ts`. */
   readonly HOST_TOOLS?: import("./connections/definitions.ts").HostTools;
   readonly HOSTS?: Host[];
-  /** `off`: scripts get no functions for sandboxes. */
-  readonly SANDBOXES?: string;
+  /** `off`: scripts get no functions for sandboxes. Without it files are only in memory. The bindings of runners are named in `pool-setting.ts`. */
+  readonly SANDBOXES?: "off" | readonly PoolSetting[];
   /** A session ends so many days after its last use. */
   readonly KEEP_DAYS?: number;
   /** How long the token of a machine lasts. */

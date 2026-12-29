@@ -2,10 +2,13 @@ import { settings as hostTools, type HostTools } from "../connections/definition
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
+import { bindingsOf, SIZES, type Size } from "../pool-setting.ts";
 import { Problem } from "../problem.ts";
 import { type Host } from "../host.ts";
 import { checkBudgets, checkPrice, type Budget, type Price } from "../budget.ts";
 
+/** One place for sandboxes: a runner on a machine through Workers VPC, or Cloudflare Containers. */
+export type Place = { readonly name: string; readonly about?: string; readonly max?: number } & ({ readonly vpcService: string; readonly audience: string } | { readonly container: Size; readonly downloads: boolean });
 /** The settings of a deployment, as `skymote.jsonc` has them. */
 export interface Settings {
   /** Of the Worker. The names of the script Worker and of the bucket begin with it. */
@@ -13,8 +16,8 @@ export interface Settings {
   readonly cloudflare: { readonly profile?: string };
   readonly model: { readonly id: string; readonly price: Price };
   readonly budgets: readonly Budget[];
-  /** The runner on a machine, through Workers VPC. Without it files are only in memory; with `false` there are no sandboxes at all. */
-  readonly sandbox?: { readonly vpcService: string; readonly audience: string } | false;
+  /** Where sandboxes can be, in the order of the file. Without it files are only in memory; with `false` there are no sandboxes at all. */
+  readonly sandboxes?: readonly Place[] | false;
   readonly sessions?: { /** How long a session is kept after its last use. */ readonly keepDays: number };
   readonly hostTools?: HostTools;
   readonly access: { /** How long the token of a machine lasts. */ readonly tokenDays: number; readonly users: readonly { readonly name: string }[]; /** Services that let users in and say what they may spend. */ readonly hosts?: readonly Host[] };
@@ -71,14 +74,36 @@ function checkHosts(value: unknown, known: readonly string[]): Host[] {
   return hosts;
 }
 
+function checkPlaces(value: unknown): Place[] {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error("`sandboxes` is an object of places, or false");
+  const places = Object.entries(value).map(([name, one]): Place => {
+    const where = `\`sandboxes.${name}\``;
+    if (!/^[a-z][a-z0-9-]{0,31}$/.test(name)) throw new Error(`${where}: a name has a-z, 0-9 and -, and begins with a letter`);
+    const container = one !== null && typeof one === "object" && "container" in one;
+    const all = fields(one, where, container ? ["container"] : ["vpcService", "audience"], container ? ["downloads", "about", "max"] : ["about", "max"]), { about, max, downloads = false } = all;
+    if (max !== undefined && (typeof max !== "number" || !Number.isInteger(max) || max < 1 || max > 20)) throw new Error(`${where}: \`max\` is a whole number from 1 to 20, for each session`);
+    const both = { name, ...(about === undefined ? {} : { about: text(about, `\`about\` of ${where}`, /^\S[^\n]{0,599}$/) }), ...(max === undefined ? {} : { max }) };
+    if (!container) return { ...both, vpcService: text(all["vpcService"], `\`vpcService\` of ${where}`, /^[0-9a-f-]{36}$/), audience: text(all["audience"], `\`audience\` of ${where}`, /^[\w.:/-]+$/) };
+    if (typeof all["container"] !== "string" || !Object.hasOwn(SIZES, all["container"])) throw new Error(`${where}: \`container\` is one of ${Object.keys(SIZES).join(", ")}`);
+    if (typeof downloads !== "boolean") throw new Error(`${where}: \`downloads\` is true or false`);
+    return { ...both, container: all["container"] as Size, downloads };
+  });
+  if (places.length < 1 || places.length > 8) throw new Error("`sandboxes` has 1 to 8 places. Leave it out for files in memory, or say false for no sandboxes");
+  // `a` with its token must not be the machine `a-token`.
+  const names = places.flatMap((p) => ("vpcService" in p ? Object.values(bindingsOf(p.name)) : []));
+  if (new Set(names).size !== names.length) throw new Error("The names of two places in `sandboxes` are too similar");
+  return places;
+}
+
 export function checkSettings(value: unknown): Settings {
-  const all = fields(value, "skymote.jsonc", ["name", "model", "budgets", "access"], ["cloudflare", "sandbox", "sessions", "hostTools"]);
+  if (value !== null && typeof value === "object" && "sandbox" in value) throw new Error("`sandbox` is called `sandboxes` now and has a name for each place: \"sandboxes\": { \"my-machine\": { \"vpcService\": ..., \"audience\": ... } }, or false");
+  const all = fields(value, "skymote.jsonc", ["name", "model", "budgets", "access"], ["cloudflare", "sandboxes", "sessions", "hostTools"]);
   const cloudflare = fields(all["cloudflare"] ?? {}, "`cloudflare`", [], ["profile"]);
   const model = fields(all["model"], "`model`", ["id", "price"]);
   fields(model["price"], "`model.price`", ["input", "cached", "output"]);
   checkBudgets(all["budgets"]);
   for (const budget of all["budgets"] as unknown[]) fields(budget, "A budget", ["window", "usd"]);
-  const sandbox = all["sandbox"] === undefined || all["sandbox"] === false ? undefined : fields(all["sandbox"], "`sandbox`", ["vpcService", "audience"]);
+  const sandboxes = all["sandboxes"] === undefined ? undefined : all["sandboxes"] !== false && checkPlaces(all["sandboxes"]);
   const sessions = all["sessions"] === undefined ? undefined : fields(all["sessions"], "`sessions`", ["keepDays"]);
   const { users, tokenDays = 90, hosts } = fields(all["access"], "`access`", ["users"], ["tokenDays", "hosts"]);
   const keepDays = sessions && days(sessions["keepDays"], "`sessions.keepDays`");
@@ -90,7 +115,7 @@ export function checkSettings(value: unknown): Settings {
     cloudflare: cloudflare["profile"] === undefined ? {} : { profile: text(cloudflare["profile"], "`cloudflare.profile`", /^[\w.-]+$/) },
     model: { id: text(model["id"], "`model.id`", /^@\S+$/), price: checkPrice(model["price"]) },
     budgets: all["budgets"] as Budget[],
-    ...(sandbox ? { sandbox: { vpcService: text(sandbox["vpcService"], "`sandbox.vpcService`", /^[0-9a-f-]{36}$/), audience: text(sandbox["audience"], "`sandbox.audience`", /^[\w.:/-]+$/) } } : all["sandbox"] === false ? { sandbox: false as const } : {}),
+    ...(sandboxes === undefined ? {} : { sandboxes }),
     ...(keepDays === undefined ? {} : { sessions: { keepDays } }),
     access: { tokenDays: days(tokenDays, "`access.tokenDays`"), users: named, ...(!checked ? {} : { hosts: checked }) },
     ...(all["hostTools"] === undefined ? {} : { hostTools: hostTools(all["hostTools"], checked?.map(h => h.name) ?? []) }),

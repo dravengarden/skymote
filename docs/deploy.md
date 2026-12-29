@@ -15,7 +15,10 @@ my-skymote/
   "cloudflare": { "profile": "me" },        // optional: the profile of Wrangler
   "model": { "id": "@cf/...", "price": { "input": 0.3, "cached": 0.006, "output": 1.2 } },   // dollars per million tokens
   "budgets": [{ "window": "30d", "usd": 10 }],
-  "sandbox": { "vpcService": "...", "audience": "..." },   // optional: a runner behind Cloudflare Tunnel. Without it files are only in memory; `false`: no sandboxes
+  "sandboxes": {                            // optional. Without it files are only in memory; `false`: no sandboxes
+    "cloud": { "container": "standard-1", "downloads": true },          // Cloudflare Containers. The first place is the default
+    "my-machine": { "vpcService": "...", "audience": "...", "max": 5 }  // a runner behind Cloudflare Tunnel
+  },
   "sessions": { "keepDays": 30 },           // optional: a session is deleted so many days after its last use, unless it is pinned
   "access": { "users": [{ "name": "me" }], "tokenDays": 90,   // exactly one user for now
     "hosts": [{ "name": "matrix", "keys": ["<Ed25519 public key, base64url>"], "users": ["me"] }] }   // optional; two keys at most, to change them
@@ -35,7 +38,10 @@ skymote apply my-skymote --plan <id> # deploys exactly that plan, or nothing
   old release goes on; run it again. Old releases stay.
 - A shorter `keepDays` counts for a session from its next prompt. One that is not used again can stay as long as was set before, so delete
   it if it has to go. Cloudflare can restore deleted data for 30 days, for whoever may deploy the Worker.
-- `"sandbox": false` does not remove sandboxes that exist. Their machine does, after 24 hours without use.
+- `sandboxes` can have up to 8 places. See [containers](containers.md) and [your own machine](runner.md) for their settings. Every place can have
+  `max`, for each session, and `about`, which the model reads.
+- `"sandboxes": false`, or taking a place away, does not remove sandboxes that exist. They end by themselves after 24 hours without use.
+- Until December 2026 there was one place, called `sandbox`. To keep its sandboxes, call it `hawk`: that was its fixed name.
 - To go back, apply the older directory. Never deploy `packages/*/wrangler.jsonc` directly: they are incomplete.
 - A new version of the script Worker gets a new name, and the one it replaces is deleted; it stores nothing. Deploy when no session is
   busy: scripts can fail during the switch, and for some minutes in sessions that are awake.

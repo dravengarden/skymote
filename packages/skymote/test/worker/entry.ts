@@ -11,6 +11,7 @@ import { Treasury as RealTreasury } from "../../src/treasury.ts";
 import type { Env } from "../../src/env.ts";
 import { Session as RealSession, SESSION_LIMITS } from "../../src/session.ts";
 import worker from "../../src/index.ts";
+export { Box } from "../../src/index.ts";
 
 // Like a real machine it survives a restart of the objects. Only plain data is shared: workerd forbids sharing promises.
 const boxes = memoryProvider(), started = new Map<string, number>(), stopped = new Set<string>(); let crashOnDestroy = "", directoryLimits: Record<string, number> = {}, budgets: unknown;

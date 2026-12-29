@@ -7,8 +7,8 @@ sandboxes, and they can be in different places:
 
 | Where | Sandbox | |
 |---|---|---|
-| Your server | Linux virtual machines, over a tunnel that needs no open port | Works today, with one server |
-| Cloudflare | Linux containers | Planned |
+| Cloudflare | Linux containers in your own account | Works today |
+| Your servers | Linux virtual machines, over a tunnel that needs no open port | Works today |
 | Hosted services | Such as E2B | Planned |
 | Your Mac | macOS and Xcode | Planned |
 
@@ -51,11 +51,11 @@ return await Promise.all(names.map((id) =>
 ```
 
 - **It survives interruptions.** A command keeps running while the session restarts or a new release goes out, and it is never started twice.
-- **It treats its own commands as hostile.** Each sandbox has its own kernel and disk, and no network device. You can allow
+- **It treats its own commands as hostile.** Each sandbox is a virtual machine of its own without a way to the network. You can allow
   read-only downloads from npm and GitHub.
 - **It keeps to a budget.** You set limits such as $5 a week for the model. The highest expected cost of each request is reserved before it is
   sent. This is an estimate from list prices, so the bill can differ a little.
-- **It sleeps when idle.** Beyond the $5 Workers Paid plan and the model, normal use is expected to cost nothing extra.
+- **It sleeps when idle.** Beyond the $5 Workers Paid plan, the model and containers, normal use is expected to cost nothing extra.
 
 The loop is [Pi Durable](https://github.com/earendil-works/pi), on Cloudflare Durable Objects.
 
@@ -73,6 +73,7 @@ You need [Nix](https://nixos.org/download/), a Cloudflare account with the Worke
        "price": { "input": 0.3, "cached": 0.006, "output": 1.2 }   // dollars per million tokens; check the current price
      },
      "budgets": [{ "window": "7d", "usd": 5 }],
+     "sandboxes": { "cloud": { "container": "standard-1", "downloads": true } },   // Cloudflare bills these apart from the budget
      "access": { "users": [{ "name": "me" }] }
    }
    ```
@@ -91,7 +92,8 @@ You need [Nix](https://nixos.org/download/), a Cloudflare account with the Worke
    skymote ask "What can you do?"
    ```
 
-4. To let it run commands, [connect a machine](docs/runner.md). This takes an x86-64 NixOS machine with KVM.
+4. Its commands run in [Cloudflare Containers](docs/containers.md). To use your own hardware, too, [connect a machine](docs/runner.md). This takes
+   an x86-64 NixOS machine with KVM.
 
 ## Use it from anywhere
 
@@ -104,10 +106,10 @@ You need [Nix](https://nixos.org/download/), a Cloudflare account with the Worke
 
 ## Limits today
 
-- One place for sandboxes per deployment: a server of yours.
 - One user per deployment. Several machines and services can act for that user.
 - Models from Workers AI only.
-- Sandboxes with commands need NixOS on x86-64.
+- A server of yours has to run NixOS on x86-64.
+- The budgets cover the model, not the containers.
 - The sandboxes are built for your own agent, which may have been misled. They are not for renting out to strangers.
 - There is no web interface.
 
@@ -116,6 +118,7 @@ You need [Nix](https://nixos.org/download/), a Cloudflare account with the Worke
 | | |
 |---|---|
 | [Deploy](docs/deploy.md) | All settings, plans for agents, going back |
+| [Cloudflare Containers](docs/containers.md) | Sizes, cost, what is kept and what can be lost |
 | [Connect a machine](docs/runner.md) | Tunnel, NixOS module, limits |
 | [The command](docs/command.md) | JSON output, exit codes, machines and tokens |
 | [Hosts](docs/hosts.md) | Let a service offer Skymote to its users |

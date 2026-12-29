@@ -37,7 +37,7 @@ client ──▶ Worker (identity) ──▶ Session Durable Object ◀──▶
 ```
 
 There are two kinds of sandbox. **QuickJS** runs short scripts that decide what to do. A **sandbox** is a small virtual
-machine with its own disk on one of our machines, where commands run.
+machine with its own disk, on one of our machines or in Cloudflare Containers (5.3), where commands run.
 
 QuickJS runs in a separately deployed Worker because it blocks its thread while it computes. Pi measured a
 script computing for 10 seconds: it delayed the session by 10 seconds in the session's own object and in a
@@ -117,13 +117,14 @@ return results.filter(r => r.exitCode !== 0)
 ## 5. Sandboxes
 
 ```ts
-sandboxes: {
-  hawk: { provider: runner({ service: env.HAWK, token: ... env.HAWK_TOKEN }), about: "...", max: 5 },
+{
+  hawk: { provider: runner({ connect: throughVpc(service, token) }), about: "...", max: 5 },
+  cloud: { provider: containers((key) => env.BOX.getByName(`box/${key}`), { size, downloads }), about: "...", max: 3 },
 }
 ```
 
-`service` is a Workers VPC binding to the runner on one machine. `token` is a binding that issues short-lived
-identity tokens. Neither is a stored secret.
+The places come from `sandboxes` in the settings, and the first one is the default. `service` is a Workers VPC binding to the runner on one
+machine. `token` is a binding that issues short-lived identity tokens. Neither is a stored secret.
 
 What scripts can call:
 
@@ -246,7 +247,26 @@ Landlock to the ports of Cloudflare and the runner.
 What remains: a bug in KVM itself, side channels of the processor, and denial of service within the limits. So these
 sandboxes are for our own agents that may have been misled, not for renting out to strangers.
 
-### 5.3 E2B later
+### 5.3 Cloudflare Containers
+
+[Containers](containers.md) describes the use. Each sandbox is one Durable Object, `Box`, which owns one container.
+
+- **A command starts at most once.** `Box` stores the `op` before it sends the command into the container, and the result afterwards. After a
+  restart of the object it only asks for that `op`. If the container does not know it, or is gone, the answer is `lost`.
+- **The agent in the container** is one file of plain Node, passed on the command line, so it comes with each release and not with an image. It
+  runs with the rights of the commands. `Box` therefore treats its answers as data, and limits and checks them.
+- **No image of our own.** Building one needs Docker where `apply` runs, and a registry. Instead one object, `base`, installs the tools into
+  Cloudflare's image and saves a snapshot that all sandboxes start from. It can reach Debian's servers only, and no command of a model runs there.
+- **Idle.** One alarm saves a snapshot after 5 minutes and ends the container. What was changed since the last snapshot exists only in the running
+  container, and `Box` writes that down before the first change. So it knows when files were lost, and says so instead of using old ones.
+- **Waiting** is done in questions of 20 seconds. A command that nobody has asked about for 2 minutes is stopped.
+- **The network is off.** With `downloads`, Cloudflare passes requests to two hosts to our Worker, with the rules of `runner/fetch`.
+  The host comes from a header that the program chooses, so the rules and the target are taken from the same value.
+
+Measured on 2026-12-29 with real containers: 27 s to make the base on a `standard-2`, 2 to 5 s to start from it, 3 to 10 s to save a snapshot. A
+command went on through a new release and ran once. One that used too much memory was reported as `memory`, and the sandbox still worked.
+
+### 5.4 E2B later
 
 The interface fits: `start` is a background command and `wait` reconnects to it. Points already checked for then:
 always set `allowPublicTraffic: false`, command timeout and lifetime; use `idempotencyKey`, which expires; stream
@@ -290,6 +310,7 @@ from scripts, such as `tools.sandbox_list()`.
 - **Logs hold nothing of a conversation.** An error can quote a prompt, an argument or a result. So `log.ts` replaces the console of the
   whole Worker: of an error it writes the kind, flags, numeric codes and stack frames, never the message. The runtime logs by itself what is
   thrown out of an object, so the methods of our objects throw only an error without content. The script Worker keeps no logs.
+- **A container** reaches only our Worker, and only if `downloads` is on. The separation from others is Cloudflare's.
 - Sandbox keys are random and the runner names directories by their hash, so a request cannot choose a path.
 - A policy answers allow or deny and is asked at every call. A revocation takes effect at the next call; a command
   already running can continue for at most 10 minutes. Stopping the session ends its commands within 2 minutes even
@@ -311,11 +332,12 @@ List prices on 2026-12-23. The included amounts are shared with everything else 
 | Rows written | 50 million per month included, then $1 per million | at most 6,500 in a local test, about 7,700 tasks per month are included |
 | Requests to Durable Objects | 1 million per month included, then $0.15 per million | small |
 | Workers VPC | Free during the beta; later price unknown | |
+| Containers, only if used | By the second: $0.0000025 per GiB of memory, $0.00002 per used processor | `standard-1`: at most about $0.012. Not part of `budgets` |
 
 Stage 0 measured 20 short tasks: 1.7 GB-s and 930 rows written on average, so the included amounts cover about 53,000 of
 them per month. A 5-minute command costs 72 GB-s.
 
-So the expected cost is the $5 plan. Duration beyond the included amount is billed in whole units, so the first step is
+So the expected cost without containers is the $5 plan. Duration beyond the included amount is billed in whole units, so the first step is
 $12.50.
 
 Rules that keep it there:
@@ -465,6 +487,7 @@ After a run that failed, prompts that wait still run (`afterFailedRun: "continue
 | `@skymote/sandbox` | Provider interface, checked path with policy, quota and record, checks for any provider, provider in memory |
 | `@skymote/script-worker` | The QuickJS Worker to deploy, with its limits |
 | `@skymote/sandbox-runner` | Provider for our runner |
+| `@skymote/sandbox-container` | Provider for Cloudflare Containers: the agent inside, the object around it, the base, and the rules for downloads |
 | `skymote-runner` | `runner/` and `nix/`: the runner, the program inside a sandbox, its kernel and image, a NixOS module |
 
 ### 12.1 Deployment
@@ -533,7 +556,7 @@ code 3 instead, and says how to go on after the owner has agreed. Tokens are pri
 | 0. Feasibility | Throwaway tests on Cloudflare | Done, see [the results](stage-0.md) |
 | 1. Harness | Done, see [the results](stage-1.md). Pi, one tool, prompt, skills, quotas, directory, cleanup, an in-memory provider | An agent finishes a task with a skill; each quota in section 4 that needs no real sandbox stops a hostile script while the session still answers; a crash at each step of deletion leaves nothing behind; no statement of ours scans a full table |
 | 2. Sandboxes | Done, see [the results](stage-2.md). Runner on Hawk, checked path, pool, `sandbox_install_skill` | A script runs tests in 5 sandboxes at once; a restart of the session keeps a command and its result; killing the runner or cutting the network leaves no process; a request with a wrong or missing token is refused; reads outside the listed paths, the local network and a memory overrun fail; a separate security review |
-| 3. As needed | ACP with the owner token (done). More machines, E2B, approval, Cardea sign-in | A new provider needs no change elsewhere |
+| 3. As needed | ACP with the owner token (done). Several places at once and Cloudflare Containers (done). E2B, approval, Cardea sign-in | A new provider needs no change elsewhere |
 
 ## 14. Risks
 

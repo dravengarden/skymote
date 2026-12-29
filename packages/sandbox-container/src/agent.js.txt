@@ -1,0 +1,136 @@
+// Runs inside a container as its first process, given to `node -e`. When it ends, the container ends.
+// It has the same rights as the commands it runs, so whoever asks it must not trust its answers.
+const http = require("node:http"), fs = require("node:fs"), path = require("node:path"), net = require("node:net"), { execFileSync, spawn } = require("node:child_process");
+const { SKYMOTE_ROOT: ROOT = "/work", SKYMOTE_PORT: PORT = "8080", SKYMOTE_UNWATCHED_MS: UNWATCHED = "120000", ...rest } = process.env;
+const outer = Object.fromEntries(Object.entries(rest).filter(([name]) => !name.startsWith("CLOUDFLARE_")));
+const KEEP = 32 * 1024, MOST = 1024 * 1024, FILE = 256 * 1024;
+const ops = new Map(), written = new Set();
+fs.mkdirSync(ROOT, { recursive: true });
+
+/** The beginning and the end of what a stream says. */
+class Output {
+  first = []; firstSize = 0; last = Buffer.alloc(0); size = 0;
+  add(data) {
+    this.size += data.length;
+    const room = KEEP - this.firstSize;
+    if (room > 0) { this.first.push(data.subarray(0, room)); this.firstSize += Math.min(room, data.length); }
+    if (data.length > room) this.last = Buffer.concat([this.last, data.subarray(Math.max(0, room))]).subarray(-KEEP);
+  }
+  text() {
+    const left = this.size - this.firstSize - this.last.length;
+    return left > 0 ? `${Buffer.concat(this.first)}\n[${left} bytes left out. Write long output to a file and read the part you need.]\n${this.last}` : Buffer.concat([...this.first, this.last]).toString();
+  }
+}
+const outOfMemory = () => { try { return Number(/^oom_kill (\d+)/m.exec(fs.readFileSync("/proc/vmstat", "utf8"))?.[1] ?? 0); } catch { return 0; } };
+
+/** A real pipe. Node gives its children sockets, and those cannot be opened again as `/dev/stdout`. */
+function pipe() {
+  const at = path.join(require("node:os").tmpdir(), `.skymote-${process.pid}-${pipes++}`);
+  try {
+    execFileSync("mkfifo", [at]);
+    const from = fs.openSync(at, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK), to = fs.openSync(at, "w");
+    fs.unlinkSync(at);
+    return { to, stream: new net.Socket({ fd: from, readable: true, writable: false }) };
+  } catch { return { to: "pipe" }; } // the disk is full, for example
+}
+let pipes = 0;
+
+/** End a command with everything it has started, also what has left its process group. */
+function kill(op) {
+  try { process.kill(-op.child.pid, "SIGKILL"); } catch { /* ended */ }
+  const mark = `SKYMOTE_OP=${op.id}\0`;
+  let pids = []; try { pids = fs.readdirSync("/proc").filter((n) => /^\d+$/.test(n) && Number(n) !== process.pid); } catch { /* not Linux */ }
+  for (const pid of pids) try { if (`${fs.readFileSync(`/proc/${pid}/environ`)}\0`.includes(mark)) process.kill(Number(pid), "SIGKILL"); } catch { /* ended */ }
+}
+function start({ op: id, command, cwd, timeoutMs }) {
+  const known = ops.get(id);
+  if (known) return known;
+  const out = new Output(), err = new Output(), before = outOfMemory(), op = { id, asked: Date.now(), result: undefined, why: undefined, child: undefined, done: undefined };
+  ops.set(id, op);
+  op.done = new Promise((resolve) => {
+    let at; try { at = inside(cwd ?? ".", true); } catch (error) { op.result = { exitCode: 126, stdout: "", stderr: `${error.message}\n` }; return resolve(); }
+    const pipes = [pipe(), pipe()];
+    // If memory runs out, the kernel should take the command and not this process.
+    let child;
+    try { child = op.child = spawn("bash", ["-c", '{ echo 1000 > /proc/self/oom_score_adj; } 2>/dev/null; exec bash -c "$1"', "bash", command],
+      { cwd: at, detached: true, stdio: ["ignore", pipes[0].to, pipes[1].to], env: { ...outer, HOME: outer.SKYMOTE_HOME ?? "/root", LANG: "C.UTF-8", CI: "1", SKYMOTE_OP: id } }); } catch (error) {
+      // A command with a zero byte, for example.
+      for (const { to, stream } of pipes) if (stream) { fs.closeSync(to); stream.destroy(); }
+      op.result = { exitCode: 126, stdout: "", stderr: `${error.message}\n` }; return resolve();
+    }
+    for (const { to } of pipes) if (to !== "pipe") fs.closeSync(to);
+    const streams = [pipes[0].stream ?? child.stdout, pipes[1].stream ?? child.stderr];
+    const timer = setTimeout(() => end("timeout"), timeoutMs);
+    const end = (why) => { op.why ??= why; kill(op); };
+    op.end = end;
+    for (const [stream, output] of [[streams[0], out], [streams[1], err]]) stream.on("data", (data) => { output.add(data); if (out.size + err.size > MOST) end("output"); }).on("error", () => {}).on("close", () => { open--; if (ended && !open) finish(); });
+    let code, signal, ended = false, open = 2;
+    const finish = () => {
+      if (op.result) return;
+      clearTimeout(timer); for (const stream of streams) stream.destroy();
+      const why = op.why ?? (signal === "SIGKILL" || code === 137 ? (outOfMemory() > before ? "memory" : undefined) : undefined);
+      const exitCode = why === "timeout" ? 124 : signal || op.why ? 137 : code;
+      op.result = { exitCode, stdout: out.text(), stderr: err.text(), ...(why && why !== "stop" ? { stopped: why } : {}) };
+      resolve();
+    };
+    child.on("error", (error) => { err.add(Buffer.from(`${error.message}\n`)); code = 126; finish(); });
+    // What it left in the background ends with it. A little time for output that is still on its way.
+    child.on("exit", (c, s) => { code = c; signal = s; ended = true; kill(op); if (open) setTimeout(finish, 1000).unref(); else finish(); });
+  });
+  // What was asked for is kept outside, too.
+  if (ops.size > 200) for (const [key, old] of ops) { if (ops.size <= 200) break; if (old.told) ops.delete(key); }
+  return op;
+}
+setInterval(() => { for (const op of ops.values()) if (!op.result && Date.now() - op.asked > Number(UNWATCHED)) op.end?.("lost"); }, 2000).unref();
+
+/** A path below the root. */
+function inside(name, directory = false) {
+  const full = path.resolve(ROOT, name);
+  if (path.isAbsolute(name) || (full !== ROOT && !full.startsWith(`${ROOT}/`)) || (!directory && full === ROOT)) throw Object.assign(new Error(`${name} is not a relative path inside the sandbox`), { say: true });
+  return full;
+}
+async function body(request, most = 2 * 1024 * 1024) {
+  const parts = []; let size = 0;
+  for await (const part of request) { size += part.length; if (size > most) throw Object.assign(new Error("Too large"), { say: true }); parts.push(part); }
+  return Buffer.concat(parts);
+}
+const routes = {
+  async "/ready"() { return { running: [...ops.values()].filter((op) => !op.result).length }; },
+  async "/start"(_, request) { start(JSON.parse(await body(request))); return {}; },
+  async "/wait"(query) {
+    const op = ops.get(query.get("op"));
+    if (!op) return { unknown: true };
+    let timer;
+    op.asked = Date.now();
+    const asking = setInterval(() => { op.asked = Date.now(); }, 1000);
+    await Promise.race([op.done, new Promise((r) => { timer = setTimeout(r, Number(query.get("ms"))); })]);
+    clearTimeout(timer); clearInterval(asking);
+    op.told = op.result !== undefined;
+    return op.result ? { result: op.result } : {};
+  },
+  async "/stop"(query) { const op = ops.get(query.get("op")); if (op && !op.result) op.end?.("stop"); return {}; },
+  async "/write"(query, request) {
+    const data = await body(request, FILE + 1), at = inside(query.get("path")), op = query.get("op");
+    if (written.has(op)) return {};
+    fs.mkdirSync(path.dirname(at), { recursive: true }); fs.writeFileSync(at, data); written.add(op);
+    return {};
+  },
+  async "/written"(query) { return { written: written.has(query.get("op")) }; },
+  async "/read"(query) {
+    const name = query.get("path"), at = inside(name), { size } = fs.statSync(at);
+    if (!fs.statSync(at).isFile()) throw Object.assign(new Error(`${name} is not a file`), { say: true });
+    if (size > FILE) throw Object.assign(new Error(`${name} has ${size} bytes, more than the limit of ${FILE}. Work on it with commands inside the sandbox.`), { say: true });
+    return fs.readFileSync(at);
+  },
+};
+http.createServer(async (request, response) => {
+  try {
+    const url = new URL(request.url, "http://sandbox"), route = Object.hasOwn(routes, url.pathname) ? routes[url.pathname] : undefined;
+    if (!route) return void response.writeHead(404).end();
+    const value = await route(url.searchParams, request);
+    response.end(Buffer.isBuffer(value) ? value : JSON.stringify(value));
+  } catch (error) {
+    const known = { ENOENT: "No such file", EISDIR: "It is a directory", ENOTDIR: "A part of the path is not a directory", ENOSPC: "The disk is full", EACCES: "Permission denied" }[error.code];
+    response.writeHead(422).end(known ?? (error.say ? error.message : "The sandbox could not do this"));
+  }
+}).listen(Number(PORT), "0.0.0.0");

@@ -9,8 +9,6 @@ import { createRegistry, Harness, hook, LiveDoc, ROOT_CONVERSATION_ID, ToolTask,
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { Sandboxes, withDeadline, type Pool } from "@skymote/sandbox";
-import { MEMORY_COMMANDS, memoryProvider } from "@skymote/sandbox/memory";
-import { runner, throughVpc } from "@skymote/sandbox-runner";
 import { PiHarness, skills, type PiModel } from "agents/harness/pi";
 import { Lifecycle, LifecycleCapability, type LifecycleJobContext, type LifecycleJobOutcome } from "agents/lifecycle";
 import { createAI } from "agents/models/pi-ai";
@@ -22,6 +20,7 @@ import { budgetMeta, checkPrice, type Figures, type Refused } from "./budget.ts"
 import type { Env } from "./env.ts";
 import { entriesOf, type End, type Entry } from "./events.ts";
 import { metered, mostOf } from "./meter.ts";
+import { poolsOf } from "./pools.ts";
 import { INSTRUCTIONS, roleOf, skillsSection } from "./prompt.ts";
 import { limitScript } from "./script-options.ts";
 import { DIRECTORY_LIMITS, keepMs } from "./sessions.ts";
@@ -122,14 +121,7 @@ export class Session extends DurableObject<Env> {
   protected provider(): Provider { return this.#workersAI().provider; }
   protected skillSources(): SkillSource[] { return [r2(this.env.SKILLS, this.env.RELEASE === undefined ? {} : { prefix: `releases/${this.env.RELEASE}/skills/` })]; }
   protected get sandboxed() { return this.env.SANDBOXES !== "off"; }
-  protected pools(): Record<string, Pool> {
-    const { HAWK, HAWK_TOKEN } = this.env;
-    if (HAWK && HAWK_TOKEN) {
-      const provider = runner({ connect: throughVpc(HAWK, HAWK_TOKEN) });
-      return { hawk: { provider, max: 5, about: "Linux, 2 CPUs, 4 GB disk. Has bash, git, node 24, python 3, gcc, make, jq, rg. No network, except that npm installs public packages and git clones public GitHub repositories (read-only, no pip, no curl, no push). Never put secrets into it. Only the disk is kept between commands: background processes end with their command." } };
-    }
-    return { memory: { provider: memoryProvider(), max: 5, about: `Files in memory, for trying things out. It is not a real computer and knows only: ${MEMORY_COMMANDS}` } };
-  }
+  protected pools(): Record<string, Pool> { return poolsOf(this.env); }
   protected get sandboxes() {
     return (this.#sandboxes ??= new Sandboxes({ store: this.ctx.storage, pools: this.pools(), principal: this.#user() }));
   }

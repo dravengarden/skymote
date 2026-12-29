@@ -49,11 +49,11 @@
     <p class="actions"><a class="button" href="#start">部署你自己的</a><a class="plain" href="#run">看一次真实运行</a></p>
   </main>
 
-  <div class="scene wrap"><div class="stage" role="img" aria-label="Skymote 运行在 Cloudflare 上，在不同地方的沙箱里干活。你自己服务器上的虚拟机现在就能用；Cloudflare 容器、托管服务和你的 Mac 在计划中。">
-    <svg class="broad" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path class="later" d="M66 7C80 7 89 12 89 27"/><path class="later" d="M66 7C66 24 74 30 74 48"/><path class="now" d="M66 7C55 30 60 68 42 71S22 74 22 79"/><path class="later" d="M66 7C55 30 57 67 72 70S87 74 87 83"/><path class="pulse" pathLength="1" d="M66 7C55 30 60 68 42 71S22 74 22 79"/></svg>
-    <svg class="narrow" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path class="later" d="M50 9C49 20 25 12 25 25"/><path class="later" d="M50 9C51 20 75 12 75 25"/><path class="now" d="M50 9V48C50 64 31 56 31 73"/><path class="later" d="M50 9V48C50 64 82 56 82 78"/><path class="pulse" pathLength="1" d="M50 9V48C50 64 31 56 31 73"/></svg>
+  <div class="scene wrap"><div class="stage" role="img" aria-label="Skymote 运行在 Cloudflare 上，在不同地方的沙箱里干活。Cloudflare 上的容器和你自己服务器上的虚拟机现在就能用；托管服务和你的 Mac 在计划中。">
+    <svg class="broad" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path class="now" d="M66 7C80 7 89 12 89 27"/><path class="later" d="M66 7C66 24 74 30 74 48"/><path class="now" d="M66 7C55 30 60 68 42 71S22 74 22 79"/><path class="later" d="M66 7C55 30 57 67 72 70S87 74 87 83"/><path class="pulse" pathLength="1" d="M66 7C55 30 60 68 42 71S22 74 22 79"/></svg>
+    <svg class="narrow" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path class="now" d="M50 9C49 20 25 12 25 25"/><path class="later" d="M50 9C51 20 75 12 75 25"/><path class="now" d="M50 9V48C50 64 31 56 31 73"/><path class="later" d="M50 9V48C50 64 82 56 82 78"/><path class="pulse" pathLength="1" d="M50 9V48C50 64 31 56 31 73"/></svg>
     <span class="mote"></span><span class="tag">Skymote，<br>在 Cloudflare 上</span>
-    <div class="place container" aria-hidden="true"><b>Cloudflare</b><span>Linux 容器</span><em>计划中</em></div>
+    <div class="place container now" aria-hidden="true"><b>Cloudflare</b><span>Linux 容器</span><em>现在可用</em></div>
     <div class="place hosted" aria-hidden="true"><b>托管服务</b><span>例如 E2B</span><em>计划中</em></div>
     <div class="place server now" aria-hidden="true"><b>你的服务器</b><span>Linux 虚拟机</span><i><u>is</u><u>slugify</u><u>p-map</u></i><em>现在可用</em></div>
     <div class="place mac" aria-hidden="true"><b>你的 Mac</b><span>macOS 和 Xcode</span><em>计划中</em></div>
@@ -150,9 +150,9 @@ return await Promise.all(names.map((id) =&gt;
       <div>
         <h3>有哪些防线</h3>
         <ul>
-          <li>每个沙箱都是一台 Firecracker 虚拟机，有自己的内核和磁盘。</li>
-          <li>沙箱没有网卡。你可以允许它只读下载公开的 npm 包和 GitHub 仓库。</li>
-          <li>运行虚拟机的程序只能写自己的磁盘，不能连接任何地方。</li>
+          <li>在你的服务器上，每个沙箱都是一台 Firecracker 虚拟机，有自己的内核和磁盘。在 Cloudflare 上，它是一个容器，运行在 Cloudflare 的虚拟机里。</li>
+          <li>沙箱不能联网。你可以允许它只读下载公开的 npm 包和 GitHub 仓库。</li>
+          <li>在你的服务器上，运行虚拟机的程序只能写自己的磁盘，不能连接任何地方。</li>
           <li>Runner 同样没有网络，隧道只能连到 Cloudflare 和 runner。</li>
           <li>你的每台电脑都有单独的令牌，会过期，也可以随时撤销。</li>
         </ul>
@@ -175,7 +175,7 @@ return await Promise.all(names.map((id) =&gt;
     <div>
       <h2>花费不超预算</h2>
       <p>你可以设置多个时间窗口。每次请求模型之前，Skymote 会先预留预计的最高花费。同时运行的会话共用预算，用完后就拒绝新的提问。</p>
-      <p>花费按官方标价估算，和账单可能略有出入。除了模型，你还需要每月 $5 的 Workers Paid 套餐，正常使用预计不会超出它包含的额度。</p>
+      <p>花费按官方标价估算，和账单可能略有出入。除了模型，你还需要每月 $5 的 Workers Paid 套餐，正常使用预计不会超出它包含的额度。容器由 Cloudflare 按秒计费，不算在这个预算里。</p>
     </div>
     <div class="stack">
 <pre tabindex="0" data-lang="jsonc"><code>"budgets": [
@@ -213,11 +213,12 @@ skymote apply my-skymote</code></pre></li>
 <pre tabindex="0" data-lang="sh"><code>skymote machines add laptop --save \
   -C my-skymote --url https://&lt;address of the Worker&gt;
 skymote ask "What can you do?"</code></pre></li>
-      <li><div><h3>给它双手</h3><p>要执行命令，需要一台支持 KVM 的 x86-64 NixOS 机器。 <a href="https://github.com/dravengarden/skymote/blob/main/docs/runner.md">连接机器（英文）</a></p></div>
-<pre tabindex="0" data-lang="nix"><code>services.skymote-runner = {
-  enable = true;
-  # who may send commands, and the tunnel: see the guide
-};</code></pre></li>
+      <li><div><h3>给它双手</h3><p>命令在 Cloudflare 的容器里执行。 <a href="https://github.com/dravengarden/skymote/blob/main/docs/containers.md">规格和费用（英文）</a></p><p>也可以用你自己的硬件：一台支持 KVM 的 x86-64 NixOS 机器。 <a href="https://github.com/dravengarden/skymote/blob/main/docs/runner.md">连接机器（英文）</a></p></div>
+<pre tabindex="0" data-lang="jsonc"><code>"sandboxes": {
+  "cloud": { "container": "standard-1", "downloads": true },
+  // your own machine, optional
+  "home": { "vpcService": "&lt;id&gt;", "audience": "home" }
+}</code></pre></li>
     </ol>
 
     <h2 class="later">从哪里都能用</h2>

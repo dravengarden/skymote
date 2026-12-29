@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import type { Cloud, Live, WorkerConfig } from "./cloud.ts";
+import { bindingsOf, type PoolSetting } from "../pool-setting.ts";
 import { EXIT, Problem } from "../problem.ts";
 import { canonical, parseJsonc, readDirectory, sha256, type Directory } from "./directory.ts";
 
@@ -31,14 +32,16 @@ function workers(root: string, { settings, instructions }: Directory): { main: W
     const { $schema: _, ...config } = read(path.join(root, "packages", name, "wrangler.jsonc"));
     return { ...config, main: path.join(root, "packages", name, String(config["main"])) } as Record<string, unknown>;
   };
-  const { model, budgets, sandbox, access, name } = settings;
+  const { model, budgets, sandboxes, access, name } = settings, pools = sandboxes || [], runners = pools.flatMap((p) => ("vpcService" in p ? [{ ...p, ...bindingsOf(p.name) }] : []));
+  const places = pools.map((p): PoolSetting => { if (!("vpcService" in p)) return p; const { vpcService: _, audience: _a, ...rest } = p; return { ...rest, runner: true }; });
   return {
     script: { ...load("script-worker"), name: `${name}-script` },
     main: { ...load("skymote"), name,
-      vars: { ...(sandbox === false && { SANDBOXES: "off" }), ...(settings.sessions && { KEEP_DAYS: settings.sessions.keepDays }), ...(settings.hostTools && { HOST_TOOLS: settings.hostTools }), OWNER: access.users[0]!.name, MODEL: model.id, PRICE: model.price, BUDGETS: budgets, TOKEN_DAYS: access.tokenDays, ...(access.hosts ? { HOSTS: access.hosts } : {}) },
+      vars: { ...(sandboxes === false ? { SANDBOXES: "off" } : places.length ? { SANDBOXES: places } : {}), ...(settings.sessions && { KEEP_DAYS: settings.sessions.keepDays }), ...(settings.hostTools && { HOST_TOOLS: settings.hostTools }), OWNER: access.users[0]!.name, MODEL: model.id, PRICE: model.price, BUDGETS: budgets, TOKEN_DAYS: access.tokenDays, ...(access.hosts ? { HOSTS: access.hosts } : {}) },
       r2_buckets: [{ binding: "SKILLS", bucket_name: `${name}-skills` }],
       // Only this Worker's identity is accepted by the runner at the other end.
-      ...(sandbox ? { vpc_services: [{ binding: "HAWK", service_id: sandbox.vpcService }], oidc_tokens: [{ binding: "HAWK_TOKEN", audience: sandbox.audience }] } : {}),
+      ...(runners.length ? { vpc_services: runners.map((r) => ({ binding: r.service, service_id: r.vpcService })), oidc_tokens: runners.map((r) => ({ binding: r.token, audience: r.audience })) } : {}),
+      ...(pools.some((p) => "container" in p) ? { containers: [{ class_name: "Box", scheduling_policy: "durable_object" }] } : {}),
       define: { SKYMOTE_INSTRUCTIONS: JSON.stringify(instructions) } },
   };
 }

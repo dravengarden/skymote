@@ -4,6 +4,7 @@ import { apply, type Options } from "../src/apply/apply.ts"; import type { Cloud
 const root = path.resolve(import.meta.dirname, "../../.."), base = mkdtempSync(path.join(process.env["TMPDIR"] ?? tmpdir(), "skymote-apply-test-"));
 after(() => rmSync(base, { recursive: true, force: true }));
 const SETTINGS = { name: "sky", model: { id: "@cf/a/b", price: { input: 1, cached: 0.1, output: 2 } }, budgets: [{ window: "7d", usd: 5 }], access: { users: [{ name: "ann" }] } };
+const VPC = { vpcService: "0".repeat(36), audience: "m" };
 const skill = (name: string, more = "") => `---\nname: ${name}\ndescription: Does ${name}.\n---\n${more}`;
 let count = 0;
 function directory(files: Record<string, string> = {}, settings: object = {}) {
@@ -29,7 +30,7 @@ class Fake implements Cloud {
     const vars = Object.entries((config["vars"] ?? {}) as object).map(([name, v]) => (typeof v === "string" ? { name, type: "plain_text", text: v } : { name, type: "json", json: v }));
     const objects = (config["durable_objects"] as { bindings: object[] }).bindings.map((b) => ({ ...b, type: "durable_object_namespace", namespace_id: "x" })) as unknown as Live["bindings"];
     const buckets = ((config["r2_buckets"] ?? []) as { binding: string; bucket_name: string }[]).map((b) => ({ name: b.binding, type: "r2_bucket", bucket_name: b.bucket_name }));
-    this.workers.set(config.name, { live: { id: `v${Math.random()}`, bindings: [...vars, ...objects, ...buckets, ...(config["ai"] ? [{ name: "AI", type: "ai", project: "p" }] : [])],
+    this.workers.set(config.name, { live: { id: `v${Math.random()}`, bindings: [...vars, ...objects, ...buckets, ...((config["vpc_services"] ?? []) as { binding: string; service_id: string }[]).map((b) => ({ name: b.binding, type: "vpc_service", service_id: b.service_id })), ...((config["oidc_tokens"] ?? []) as { binding: string; audience: string }[]).map((b) => ({ name: b.binding, type: "oidc_token", audience: b.audience })), ...(config["ai"] ? [{ name: "AI", type: "ai", project: "p" }] : [])],
       runtime: { migration_tag: (config["migrations"] as { tag: string }[]).at(-1)!.tag, compatibility_date: config["compatibility_date"], compatibility_flags: config["compatibility_flags"], limits: config["limits"], usage_model: "standard" } } });
     return `https://${config.name}.example.workers.dev`;
   }
@@ -49,7 +50,7 @@ test("settings: comments, trailing commas, and nothing unknown", () => {
   assert.deepEqual(parseJsonc(`{ // a\n "u": "http://x/*y*/,]", /* b, */ "l": [1, 2, ], }`), { u: "http://x/*y*/,]", l: [1, 2] });
   assert.equal(canonical({ b: 1, a: [{ d: 1, c: 2 }] }), `{"a":[{"c":2,"d":1}],"b":1}`);
   const wrong: [object, RegExp][] = [[{ budget: [] }, /unknown field `budget`/], [{ name: "Sky" }, /`name`/], [{ budgets: [] }, /at least one budget/], [{ budgets: [{ window: "7d", usd: 1, extra: 1 }] }, /unknown field `extra`/],
-    [{ sandbox: true }, /`sandbox` is not an object/], [{ sessions: { keepDays: 0 } }, /keepDays` is a whole number/], [{ sessions: { keepDays: "1" } }, /keepDays/], [{ sessions: {} }, /no `keepDays`/], [{ access: { users: [] } }, /exactly one/], [{ access: { users: [{ name: "a/b" }] } }, /name of a user/], [{ access: { users: [{ name: "a~b" }] } }, /name of a user/], [{ access: { users: [{ name: "ann" }], host: [] } }, /unknown field `host`/], [{ sandbox: { vpcService: "x", audience: "y" } }, /vpcService/]];
+    [{ sandbox: false }, /called `sandboxes` now/], [{ sandboxes: true }, /`sandboxes` is an object/], [{ sandboxes: {} }, /1 to 8/], [{ sandboxes: { A: { container: "lite" } } }, /a name has/], [{ sandboxes: { a: { container: "huge" } } }, /one of lite/], [{ sandboxes: { a: { container: "lite", audience: "x" } } }, /unknown field `audience`/], [{ sandboxes: { a: { container: "lite", downloads: 1 } } }, /true or false/], [{ sandboxes: { a: { container: "lite", max: 0 } } }, /`max`/], [{ sandboxes: { a: VPC, "a-token": VPC } }, /too similar/], [{ sessions: { keepDays: 0 } }, /keepDays` is a whole number/], [{ sessions: { keepDays: "1" } }, /keepDays/], [{ sessions: {} }, /no `keepDays`/], [{ access: { users: [] } }, /exactly one/], [{ access: { users: [{ name: "a/b" }] } }, /name of a user/], [{ access: { users: [{ name: "a~b" }] } }, /name of a user/], [{ access: { users: [{ name: "ann" }], host: [] } }, /unknown field `host`/], [{ sandboxes: { a: { vpcService: "x", audience: "y" } } }, /vpcService/]];
   for (const [settings, error] of wrong) assert.throws(() => readDirectory(directory({}, settings)), error);
 });
 test("skills: whole, visible, and inside the directory", () => {
@@ -89,9 +90,17 @@ test("the changes are shown against what is deployed", async () => {
   assert.doesNotMatch(said, /MODEL|PRICE|SCRIPT|compatibility|the program|→ skills/);
 });
 test("sessions can be kept shorter, and sandboxes switched off; a deployment that says neither stays as it is", async () => {
-  const cloud = await created(), { changes } = await run(directory({}, { sandbox: false, sessions: { keepDays: 1 } }), cloud);
+  const cloud = await created(), { changes } = await run(directory({}, { sandboxes: false, sessions: { keepDays: 1 } }), cloud);
   assert.deepEqual(changes, [{ what: "KEEP_DAYS", access: false, to: 1 }, { what: "SANDBOXES", access: false, to: "off" }]);
   assert.deepEqual((await run(directory(), cloud)).changes, [{ what: "KEEP_DAYS", access: false, from: 1 }, { what: "SANDBOXES", access: false, from: "off" }]);
+});
+test("several places for sandboxes: the first one stays the default, and only containers need containers", async () => {
+  const cloud = new Fake(), deploy = cloud.deploy.bind(cloud); let config: WorkerConfig | undefined; cloud.deploy = async (c, m) => { if (c.name === "sky") config = c; return deploy(c, m); };
+  await run(directory({}, { sandboxes: { zed: VPC } }), cloud, all); assert.equal(config!["containers"], undefined);
+  const at = directory({}, { sandboxes: { zed: { ...VPC, max: 2 }, cloud: { container: "basic", downloads: true, about: "Small." } } }); await run(at, cloud);
+  assert.deepEqual((config!["vars"] as any).SANDBOXES, [{ name: "zed", max: 2, runner: true }, { name: "cloud", about: "Small.", container: "basic", downloads: true }]);
+  assert.deepEqual([config!["vpc_services"], config!["oidc_tokens"], config!["containers"]], [[{ binding: "RUNNER_ZED", service_id: VPC.vpcService }], [{ binding: "RUNNER_ZED_TOKEN", audience: "m" }], [{ class_name: "Box", scheduling_policy: "durable_object" }]]);
+  assert.equal((await run(at, cloud)).result, "nothing");
 });
 test("back to an old release: it is still there and only the main Worker changes", async () => {
   const old = directory({ "skills/a/SKILL.md": skill("a") }), cloud = await created(old), first = cloud.release;

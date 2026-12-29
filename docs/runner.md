@@ -1,14 +1,14 @@
 # Connect a machine
 
-The runner gives Skymote sandboxes on a machine of yours. Each one is a Firecracker virtual machine. Without a runner,
-Skymote still works, but its sandboxes are toys in memory that know only a few commands.
+The runner gives Skymote sandboxes on a machine of yours. Each one is a Firecracker virtual machine. If you have
+no such machine, use [Cloudflare Containers](containers.md). Both can be used at the same time.
 
 **You need** an x86-64 NixOS machine with KVM. It needs no public address and no open port: `cloudflared` connects outwards.
 By default Skymote uses at most 9 GiB of memory and 8 cores there, and 4 GiB of disk per sandbox. It creates no sandbox when less than 50 GiB would stay free.
 
 ## 1. Deploy without a machine
 
-Run [`skymote apply`](deploy.md) once without `sandbox`. The runner accepts one Worker only, so that Worker has to exist first.
+Run [`skymote apply`](deploy.md) once without this machine. The runner accepts one Worker only, so that Worker has to exist first.
 
 ## 2. Create the tunnel
 
@@ -52,8 +52,12 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8390/     # 401
 Add the machine to `skymote.jsonc` and apply it again:
 
 ```jsonc
-"sandbox": { "vpcService": "<id of the VPC service>", "audience": "my-machine" }
+"sandboxes": {
+  "my-machine": { "vpcService": "<id of the VPC service>", "audience": "my-machine" }
+}
 ```
+
+The name is up to you. Sandboxes remember it, so another name makes the existing ones unavailable.
 
 ```bash
 skymote ask -v "Create a sandbox and tell me its kernel and its free disk space."

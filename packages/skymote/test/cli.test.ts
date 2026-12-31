@@ -1,4 +1,4 @@
-import assert from "node:assert/strict"; import { spawn } from "node:child_process"; import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs"; import { createServer } from "node:http"; import type { AddressInfo } from "node:net"; import { tmpdir } from "node:os"; import path from "node:path"; import { after, test } from "node:test";
+import assert from "node:assert/strict"; import { spawn } from "node:child_process"; import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"; import { createServer } from "node:http"; import type { AddressInfo } from "node:net"; import { tmpdir } from "node:os"; import path from "node:path"; import { after, test } from "node:test";
 import { addMachine, newToken } from "../src/apply/enroll.ts"; import { ENROLL } from "../src/machines.ts";
 
 /** A server with one session. `replies` are the pages it gives, one after the other; the last one stays. */
@@ -54,4 +54,16 @@ test("adding a machine: announced, claimed once it has arrived, and cleaned up a
   const cloud = { secrets: async () => [...there.keys()], putSecret: async (_: string, name: string, value: string) => { put = value; there.set(name, value); }, removeSecret: async (_: string, name: string) => { there.delete(name); } }, to = { worker: "sky", url, user: "ann", name: "x" };
   enrolls = 0; const { token } = await addMachine(cloud, to, () => {}, { ms: 5000, pause: 10 }); assert.equal(enrolls, 3); assert.ok(!put.includes(token)); assert.deepEqual([...there.keys()], ["OTHER", busy]);
   enrolls = -1000; await assert.rejects(addMachine(cloud, to, () => {}, { ms: 50, pause: 10 }), { code: "not_enrolled" }); assert.deepEqual([...there.keys()], ["OTHER", busy]); await assert.rejects(addMachine(cloud, { ...to, name: "a b" }, () => {}), { code: "usage" });
+});
+test("chat gives acp-cli the address and the token, and only in a terminal", { skip: process.platform !== "linux" }, async () => {
+  const fake = path.join(home, "acp-cli"), log = path.join(home, "started"); writeFileSync(fake, `#!/bin/sh\necho "$SKYMOTE_TOKEN $*" > ${log}\nexit 7\n`, { mode: 0o755 }); const env = { SKYMOTE_ACP_CLI: fake };
+  assert.equal((await run(["chat"], { env })).code, 2); assert.equal((await json(["chat"], { env })).error.code, "usage"); assert.match((await run([], { env })).out, /skymote ask/);
+  // `script` runs it in a terminal and gives back how it ended.
+  const inTerminal = (args: string, more: Record<string, string> = {}) => new Promise<{ code: number | null; out: string }>((done) => {
+    const child = spawn("script", ["-qec", `${process.execPath} ${path.join(import.meta.dirname, "../bin/skymote.ts")} ${args}`, "/dev/null"], { env: { PATH: process.env["PATH"], HOME: home, XDG_CONFIG_HOME: path.join(home, "none"), SKYMOTE_URL: url, SKYMOTE_TOKEN: TOKEN, ...env, ...more } }); let out = "";
+    child.stdout.on("data", (d) => { out += d; }); child.on("close", (code) => done({ code, out })); });
+  const connect = `${TOKEN} connect ${url.replace("http", "ws")}/acp --name Skymote --token-env SKYMOTE_TOKEN`;
+  for (const [args, more] of [["", ""], ["chat", ""], ["chat --resume", " --resume"], ["-s 1111 chat", ` --resume ${ID}`]] as const) { const { code, out } = await inTerminal(args); assert.equal(code, 7, out); assert.equal(readFileSync(log, "utf8").trim(), connect + more); rmSync(log); }
+  const revoked = await inTerminal("", { SKYMOTE_TOKEN: "wrong" }); assert.equal(revoked.code, 4); assert.match(revoked.out, /no access/);
+  assert.match((await inTerminal("", { SKYMOTE_TOKEN: "" })).out, /skymote ask <prompt>/); assert.match((await inTerminal("--help")).out, /skymote ask <prompt>/);
 });

@@ -90,6 +90,7 @@ You need [Nix](https://nixos.org/download/), a Cloudflare account with the Worke
    ```bash
    skymote machines add laptop --save -C my-skymote --url https://<address of the Worker>
    skymote ask "What can you do?"
+   skymote                                         # or talk to it in this terminal
    ```
 
 4. Its commands run in [Cloudflare Containers](docs/containers.md). To use your own hardware, too, [connect a machine](docs/runner.md). This takes
@@ -99,7 +100,7 @@ You need [Nix](https://nixos.org/download/), a Cloudflare account with the Worke
 
 | From | How |
 |---|---|
-| A terminal | `skymote ask`, `list`, `show`, `wait`, `stop`. See [the command](docs/command.md) |
+| A terminal | `skymote` opens a conversation, `skymote ask` gives one answer. See [the command](docs/command.md) |
 | Scripts and other agents | `--json` on every command, with fixed exit codes and no questions |
 | Another client | [Agent Client Protocol](https://agentclientprotocol.com) v2 at `wss://<address>/acp` |
 | A service with its own users | Signed tokens with a spending limit for each session. See [hosts](docs/hosts.md) |

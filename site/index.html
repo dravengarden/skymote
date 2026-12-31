@@ -212,7 +212,8 @@ skymote apply my-skymote</code></pre></li>
       <li><div><h3>Ask something</h3><p>This computer gets its own token first.</p></div>
 <pre tabindex="0" data-lang="sh"><code>skymote machines add laptop --save \
   -C my-skymote --url https://&lt;address of the Worker&gt;
-skymote ask "What can you do?"</code></pre></li>
+skymote ask "What can you do?"
+skymote    # or talk to it</code></pre></li>
       <li><div><h3>Give it hands</h3><p>Commands run in containers on Cloudflare. <a href="https://github.com/dravengarden/skymote/blob/main/docs/containers.md">Sizes and cost</a></p><p>Or use your own hardware, an x86-64 NixOS machine with KVM. <a href="https://github.com/dravengarden/skymote/blob/main/docs/runner.md">Connect a machine</a></p></div>
 <pre tabindex="0" data-lang="jsonc"><code>"sandboxes": {
   "cloud": { "container": "standard-1", "downloads": true },
@@ -223,7 +224,7 @@ skymote ask "What can you do?"</code></pre></li>
 
     <h2 class="later">Use it from anywhere</h2>
     <dl class="cases">
-      <div><dt>From a terminal</dt><dd>Ask, stop, or come back later with <code>skymote wait</code>. <a href="https://github.com/dravengarden/skymote/blob/main/docs/command.md">The command</a></dd></div>
+      <div><dt>From a terminal</dt><dd><code>skymote</code> opens a conversation. Close it, and come back to it later. <a href="https://github.com/dravengarden/skymote/blob/main/docs/command.md">The command</a></dd></div>
       <div><dt>From scripts and other agents</dt><dd>Every command has <code>--json</code>, with fixed exit codes and no questions.</dd></div>
       <div><dt>From another client</dt><dd>It speaks version 2 of the <a href="https://agentclientprotocol.com">Agent Client Protocol</a> over WebSocket.</dd></div>
       <div><dt>From a service with its own users</dt><dd>The service signs in its users and sets what each session may spend. <a href="https://github.com/dravengarden/skymote/blob/main/docs/hosts.md">Hosts</a></dd></div>

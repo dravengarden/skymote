@@ -3,6 +3,8 @@
 `skymote help` lists every command, and `skymote help <command>` explains one. This page covers what the help is too short for.
 
 ```bash
+skymote                                 # talk to it in this terminal; also: skymote chat
+skymote chat --resume                   # choose an earlier session; -s <id> opens one
 skymote ask "What can you do?"          # a new session; -s <id> continues one, -v shows the scripts
 git diff | skymote ask -                # `-` reads the prompt from stdin
 skymote list                            # also: show, wait, stop, pin, unpin, rm
@@ -10,6 +12,12 @@ skymote status                          # who this machine is, and the money spe
 ```
 
 The work goes on in the cloud if the command is stopped or the laptop is closed. `skymote wait <id>` picks up the answer.
+
+## In the terminal
+
+`skymote chat` is [acp-cli](https://github.com/dravengarden/acp-cli), which comes with the package. It gets the address and the token from
+`skymote`, so there is nothing else to set up. `?` shows its keys, and its settings are in `~/.config/acp-cli/config.toml`. Without a terminal,
+or on a machine that has no access yet, `skymote` alone prints the help. `SKYMOTE_ACP_CLI` names another program to use.
 
 ## For programs and agents
 

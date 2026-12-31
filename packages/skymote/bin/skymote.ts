@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"; import { homedir } from "node:os"; import path from "node:path"; import { createInterface } from "node:readline/promises"; import { parseArgs } from "node:util";
+import { spawn } from "node:child_process"; import { accessSync, chmodSync, constants, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"; import { homedir } from "node:os"; import path from "node:path"; import { createInterface } from "node:readline/promises"; import { parseArgs } from "node:util";
 import type { Use } from "../src/budget.ts";
 import type { End, Entry } from "../src/events.ts";
 import { TOKEN } from "../src/machines.ts";
@@ -12,6 +12,7 @@ const OPTIONS = {
   json: { type: "boolean", about: "one JSON value on stdout and nothing else there; also for errors" },
   help: { type: "boolean", short: "h", about: "help, also for one command" },
   session: { type: "string", short: "s", value: "id", about: "continue this session" },
+  resume: { type: "boolean", about: "choose an earlier session" },
   "no-wait": { type: "boolean", about: "do not wait for the answer; see `wait`" },
   timeout: { type: "string", value: "seconds", about: "stop waiting after that; the work goes on" },
   verbose: { type: "boolean", short: "v", about: "also scripts and their output" },
@@ -27,6 +28,7 @@ const OPTIONS = {
 } as const;
 type Option = keyof typeof OPTIONS;
 const COMMANDS: Record<string, { args: string; min: number; max: number; options: readonly Option[]; about: string; more?: string }> = {
+  chat: { args: "", min: 0, max: 0, options: ["session", "resume"], about: "talk to Skymote in this terminal; also without `chat`", more: "This is acp-cli. The work goes on when it is closed. `?` shows its keys." },
   ask: { args: "<prompt>", min: 1, max: 1, options: ["session", "no-wait", "timeout", "verbose"], about: "give Skymote a task and wait for the answer", more: "`-` reads the prompt from stdin. The session goes on if this command is stopped." },
   wait: { args: "<session>", min: 1, max: 1, options: ["timeout", "verbose"], about: "wait for the answer to the last prompt, or print it" },
   list: { args: "", min: 0, max: 0, options: ["after"], about: "sessions, newest first" },
@@ -165,6 +167,23 @@ async function follow(id: string, last?: number) {
   }
 }
 
+const terminal = () => !json && process.stdin.isTTY === true && process.stdout.isTTY === true;
+/** The program for `chat`. The package brings it along; a checkout takes the one that is installed. */
+function client(): string | undefined {
+  const own = process.env["SKYMOTE_ACP_CLI"]; if (own) return own;
+  return (process.env["PATH"] ?? "").split(path.delimiter).filter((dir) => path.isAbsolute(dir)).map((dir) => path.join(dir, "acp-cli")).find((file) => { try { accessSync(file, constants.X_OK); return true; } catch { return false; } });
+}
+async function chat(resume: string[]) {
+  if (!terminal()) throw usage("`chat` needs a terminal", "For programs: skymote ask <prompt> --json");
+  const program = client(), url = address(); if (!program) throw new Problem("no_client", "acp-cli is not installed", { hint: "See https://github.com/dravengarden/acp-cli, or use `skymote ask`" });
+  await api("GET", "/status"); // Says what to do if this machine has no access.
+  // The token goes through the environment, because other users can see arguments.
+  const child = spawn(program, ["connect", `${url.replace(/^http/, "ws")}/acp`, "--name", "Skymote", "--token-env", "SKYMOTE_TOKEN", ...resume], { stdio: "inherit", env: { ...process.env, SKYMOTE_TOKEN: setting("token") } });
+  // It restores the terminal, so it has to end first.
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => child.kill(signal));
+  process.exitCode = await new Promise<number>((done, failed) => { child.once("error", (error) => failed(new Problem("no_client", `acp-cli cannot be started: ${error.message}`))); child.once("exit", (code) => done(code ?? EXIT.failed)); });
+}
+
 /** What Wrangler can do, with the source this command belongs to. Loaded only here, so that the other commands start without it. */
 async function deployment() {
   const [{ apply }, { Wrangler }, { readDirectory }, { addMachine }] = await Promise.all([import("../src/apply/apply.ts"), import("../src/apply/cloud.ts"), import("../src/apply/directory.ts"), import("../src/apply/enroll.ts")]);
@@ -175,6 +194,10 @@ async function deployment() {
 /** Does it, and returns what a program gets. People have been told by then. */
 async function run(command: string, arg: string): Promise<unknown> {
   switch (command) {
+    case "chat": {
+      if (values.session && values.resume) throw usage("Use either --session or --resume");
+      return chat(values.session ? ["--resume", await find(values.session)] : values.resume ? ["--resume"] : []);
+    }
     case "ask": {
       const text = arg === "-" ? await stdin() : arg;
       if (!text.trim()) throw usage("The prompt is empty");
@@ -238,7 +261,7 @@ let values: { -readonly [K in Option]?: (typeof OPTIONS)[K]["type"] extends "str
 try {
   const parsed = (() => { try { return parseArgs({ allowPositionals: true, options: OPTIONS }); } catch (error) { throw usage((error as Error).message); } })();
   values = parsed.values;
-  const words = parsed.positionals, two = words.slice(0, 2).join(" "), command = two in COMMANDS && words.length > 1 ? two : words[0] ?? "help", args = words.slice(command.split(" ").length);
+  const words = parsed.positionals, two = words.slice(0, 2).join(" "), command = two in COMMANDS && words.length > 1 ? two : words[0] ?? (!values.help && terminal() && client() && setting("url") && setting("token") ? "chat" : "help"), args = words.slice(command.split(" ").length);
   if (!Object.hasOwn(COMMANDS, command)) throw usage(`There is no command \`${command}\``, `To give Skymote a task: skymote ask ${JSON.stringify(words.join(" "))}`);
   if (command === "help" || values.help) {
     const about = command === "help" ? args.join(" ") : command;

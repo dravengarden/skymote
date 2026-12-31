@@ -212,7 +212,8 @@ skymote apply my-skymote</code></pre></li>
       <li><div><h3>提个问题</h3><p>先给这台电脑一个单独的令牌。</p></div>
 <pre tabindex="0" data-lang="sh"><code>skymote machines add laptop --save \
   -C my-skymote --url https://&lt;address of the Worker&gt;
-skymote ask "What can you do?"</code></pre></li>
+skymote ask "What can you do?"
+skymote    # or talk to it</code></pre></li>
       <li><div><h3>给它双手</h3><p>命令在 Cloudflare 的容器里执行。 <a href="https://github.com/dravengarden/skymote/blob/main/docs/containers.md">规格和费用（英文）</a></p><p>也可以用你自己的硬件：一台支持 KVM 的 x86-64 NixOS 机器。 <a href="https://github.com/dravengarden/skymote/blob/main/docs/runner.md">连接机器（英文）</a></p></div>
 <pre tabindex="0" data-lang="jsonc"><code>"sandboxes": {
   "cloud": { "container": "standard-1", "downloads": true },
@@ -223,7 +224,7 @@ skymote ask "What can you do?"</code></pre></li>
 
     <h2 class="later">从哪里都能用</h2>
     <dl class="cases">
-      <div><dt>从终端</dt><dd>提问、停止，或者稍后用 <code>skymote wait</code> 回来取结果。 <a href="https://github.com/dravengarden/skymote/blob/main/docs/command.md">命令说明（英文）</a></dd></div>
+      <div><dt>从终端</dt><dd>运行 <code>skymote</code> 就能开始对话。随时可以关掉，之后再回来继续。 <a href="https://github.com/dravengarden/skymote/blob/main/docs/command.md">命令说明（英文）</a></dd></div>
       <div><dt>从脚本和其他 agent</dt><dd>每条命令都支持 <code>--json</code>，退出码固定，不会中途提问。</dd></div>
       <div><dt>从其他客户端</dt><dd>通过 WebSocket 支持 <a href="https://agentclientprotocol.com">Agent Client Protocol</a> 第 2 版。</dd></div>
       <div><dt>从有自己用户的服务</dt><dd>由服务为用户登录，并设定每个会话能花多少钱。 <a href="https://github.com/dravengarden/skymote/blob/main/docs/hosts.md">接入说明（英文）</a></dd></div>

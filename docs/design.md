@@ -440,7 +440,7 @@ user gets a warning, at 1 GB the session accepts no new prompt. The hard limit o
 ## 11. Agent Client Protocol
 
 `/acp` speaks version 2 of the [Agent Client Protocol](https://agentclientprotocol.com) over a WebSocket, one message per text
-message. The first client is `acp-cli`. The Worker checks the token before it looks at anything else.
+message. The first client is `acp-cli`, which `skymote chat` starts. The Worker checks the token before it looks at anything else.
 
 **One Connection object per socket.** It knows the protocol; the Session object knows the conversation. The Connection stores
 nothing: whether the handshake is done and which sessions are open (at most 32) is attached to the socket, so it survives

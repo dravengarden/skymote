@@ -311,6 +311,8 @@ from scripts, such as `tools.sandbox_list()`.
   whole Worker: of an error it writes the kind, flags, numeric codes and stack frames, never the message. The runtime logs by itself what is
   thrown out of an object, so the methods of our objects throw only an error without content. The script Worker keeps no logs.
 - **A container** reaches only our Worker, and only if `downloads` is on. The separation from others is Cloudflare's.
+- **The command removes control sequences** from everything it shows a person, as `acp-cli` does. Otherwise a hostile package could write to the
+  clipboard or change what the terminal shows. With `--json` nothing is removed.
 - Sandbox keys are random and the runner names directories by their hash, so a request cannot choose a path.
 - A policy answers allow or deny and is asked at every call. A revocation takes effect at the next call; a command
   already running can continue for at most 10 minutes. Stopping the session ends its commands within 2 minutes even

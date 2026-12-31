@@ -40,6 +40,13 @@ test("ask: one value for programs, text for people, and names for each end", asy
   replies = [{ entries: [user], busy: false, end: { reason: "error", message: "gone" } }]; const failed = await json(["wait", "1111"]); assert.equal(failed.code, 1); assert.deepEqual([failed.error.code, failed.error.message], ["no_answer", "gone"]);
   replies = [{ entries: [user, answer], busy: false, end }]; assert.equal((await json(["wait", "1111"])).answer, "a");
 });
+test("nothing from the server can control the terminal", async () => {
+  const evil = "a\x1b]52;c;ZXZpbA==\x07b\x1b]0;t\x1b\\c\x1b[2J\x1b[31md\x9b1me\x1bcf\x90q\x9cg\x08\x00\x7f\rh\r\n\ti 中文 👩‍👩‍👧\x1b", good = "abcdefg\nh\n\ti 中文 👩‍👩‍👧";
+  replies = [{ entries: [user, { id: 2, role: "assistant", text: "", code: [evil] }, { id: 3, role: "tool", text: evil }, { ...answer, id: 4, text: evil }], busy: false, end }];
+  const shown = await run(["show", "1111", "-v"]); assert.ok(shown.out.includes(good), JSON.stringify(shown.out)); assert.ok(shown.err.includes(good)); assert.doesNotMatch(shown.out + shown.err, /[\x00-\x08\x0b-\x1f\x7f-\x9f]/);
+  assert.equal((await json(["wait", "1111"])).answer, evil.trim(), "programs get it as it is");
+  replies = [{ entries: [user], busy: false, end: { reason: "error", message: evil } }]; const failed = await run(["wait", "1111"]); assert.ok(failed.err.includes(good)); assert.doesNotMatch(failed.err, /\x1b/);
+});
 test("failures have a name, and nothing is deleted without a yes", async () => {
   seen.length = 0; const no = await json(["rm", "1111"]); assert.equal(no.code, 3); assert.equal(no.error.code, "confirmation_needed"); assert.ok(!seen.some((s) => s.startsWith("DELETE"))); assert.deepEqual(await json(["rm", "1111", "--yes"]), { code: 0, session: ID, deleted: true });
   assert.equal((await json(["show", "2222"])).error.code, "not_found"); const out = await json(["list"], { env: { SKYMOTE_TOKEN: "wrong" } }); assert.deepEqual([out.code, out.error.code], [4, "no_access"]);

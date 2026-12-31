@@ -4,6 +4,7 @@ import about from "../package.json" with { type: "json" };
 import type { Use } from "../src/budget.ts";
 import type { End, Entry } from "../src/events.ts";
 import { TOKEN } from "../src/machines.ts";
+import { plain } from "../src/plain.ts";
 import { EXIT, Problem } from "../src/problem.ts";
 import type { SessionInfo } from "../src/sessions.ts";
 
@@ -70,7 +71,7 @@ Address and token: SKYMOTE_URL and SKYMOTE_TOKEN, or the files url and token in 
 // Output. For people it is written as it comes; a program gets one value at the end.
 
 const json = process.argv.includes("--json"), fancy = (stream: NodeJS.WriteStream) => stream.isTTY && !process.env["NO_COLOR"];
-const say = (text: string) => { if (!json) console.log(text); }, note = (text: string) => console.error(fancy(process.stderr) ? `\x1b[2m${text}\x1b[0m` : text);
+const say = (text: string) => { if (!json) console.log(plain(text)); }, note = (text: string) => console.error(fancy(process.stderr) ? `\x1b[2m${plain(text)}\x1b[0m` : plain(text));
 const usage = (message: string, hint = "See `skymote help`") => new Problem("usage", message, { exit: EXIT.usage, hint });
 const short = (id: string) => id.slice(0, 8), date = (at: number | null) => (at === null ? "never" : new Date(at).toISOString().slice(0, 16).replace("T", " "));
 const dollars = (budgets: Use[]) => budgets.map((b) => `${b.window.padStart(4)}  $${b.used.toFixed(4)} of $${b.usd.toFixed(2)}, $${Math.max(0, b.usd - b.used).toFixed(4)} left`).join("\n");
@@ -286,5 +287,5 @@ try {
   const problem = error instanceof Problem ? error : new Problem("failed", error instanceof Error ? error.message : String(error));
   process.exitCode = problem.exit;
   if (json) console.log(JSON.stringify({ error: { code: problem.code, message: problem.message, ...(problem.hint ? { hint: problem.hint } : {}) }, ...problem.data }));
-  else { console.error(problem.message); if (problem.hint) note(problem.hint); }
+  else { console.error(plain(problem.message)); if (problem.hint) note(problem.hint); }
 }

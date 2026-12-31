@@ -9,11 +9,11 @@ jobs:
       matrix: { runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-latest] }
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { persist-credentials: false }
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with: { node-version: 24 }
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with: { bun-version: 1.4.5 }
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm run build
@@ -24,14 +24,14 @@ jobs:
         run: codesign --verify --strict dist/skymote/skymote dist/skymote/acp-cli
       - run: node --test packages/skymote/test/cli.test.ts
         env: { SKYMOTE_TEST_PROGRAM: "${{ github.workspace }}/dist/skymote/skymote" }
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with: { name: "${{ matrix.runner }}", path: "dist/*.tar.gz", if-no-files-found: error }
   publish:
     needs: build
     runs-on: ubuntu-24.04
     permissions: { contents: write }
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with: { merge-multiple: true }
       - run: sha256sum *.tar.gz | tee SHA256SUMS
       - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes *.tar.gz SHA256SUMS

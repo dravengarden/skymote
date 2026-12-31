@@ -6,7 +6,7 @@
   requests to other hosts. Both show a real run. Never invent output or numbers for them.
   `site/zh/` says the same as `site/`: change both, `test/site.test.ts` compares them.
 - A release: raise the version in `packages/skymote/package.json` and `nix/command.nix`, then push the tag `v<version>`. A new acp-cli goes into
-  `nix/acp-cli.json`.
+  `nix/acp-cli.json`. Workflows name actions by commit, because a tag can be moved.
 - Run everything in the dev shell: `nix develop -c <command>`.
 - Cloudflare: use the wrangler profile `draven` only. Temporary resources are named `skymote-spike-*`.
   `skymote`, `skymote-script*` and the bucket `skymote-skills` are the live deployment. Deploy only with `skymote apply`.

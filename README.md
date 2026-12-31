@@ -119,7 +119,7 @@ Then [give that computer a token](docs/command.md#machines).
 
 ## Limits today
 
-- It cannot browse the web. A sandbox reaches public npm packages and GitHub repositories at most.
+- It does not browse the web, and this is not planned. A sandbox reaches public npm packages and GitHub repositories at most.
 - One user per deployment. Several machines and services can act for that user.
 - Models from Workers AI only.
 - A server of yours has to run NixOS on x86-64.

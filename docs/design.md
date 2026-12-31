@@ -20,6 +20,8 @@ This page has the reasons and the measurements. For how the parts fit together, 
 Not in v1: other hosts, other loops, a web UI, npm packages inside scripts, approval by a
 person.
 
+Out of scope: browsing the web.
+
 ## 2. Architecture
 
 ```text

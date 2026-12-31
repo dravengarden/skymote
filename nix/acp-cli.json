@@ -1,0 +1,8 @@
+{
+  "version": "0.1.0",
+  "builds": {
+    "x86_64-linux": { "target": "x86_64-unknown-linux-musl", "sha256": "545924bc2e528e77b97b08f319b02c13297b19ef52ce22617f1dcfa432c8af0c" },
+    "aarch64-linux": { "target": "aarch64-unknown-linux-musl", "sha256": "6f1b80068b10e9b0d1f0915711bae4506fe071b45a84df7eab3ae1e9242ac85e" },
+    "aarch64-darwin": { "target": "aarch64-apple-darwin", "sha256": "5c73c6c6e6d203b2ed904e997cf4befce414f1f1c52c6e5b16a271f0b1e1189d" }
+  }
+}

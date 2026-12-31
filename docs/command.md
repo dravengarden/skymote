@@ -1,5 +1,19 @@
 # The command
 
+## Install
+
+```bash
+curl -fsSL https://dravengarden.github.io/skymote/install.sh | sh
+```
+
+This is for a Mac with Apple silicon, or Linux on x86-64 or ARM. It needs neither Nix nor Node. It checks the
+[release](https://github.com/dravengarden/skymote/releases) against its checksums, writes `~/.local/share/skymote` and links
+`~/.local/bin/skymote`. Run it again to update. With Nix: `nix profile add github:dravengarden/skymote#skymote`.
+
+The downloaded program does everything except `apply` and `machines add`, which [need the source](deploy.md#the-command).
+
+## Use
+
 `skymote help` lists every command, and `skymote help <command>` explains one. This page covers what the help is too short for.
 
 ```bash
@@ -15,7 +29,7 @@ The work goes on in the cloud if the command is stopped or the laptop is closed.
 
 ## In the terminal
 
-`skymote chat` is [acp-cli](https://github.com/dravengarden/acp-cli), which comes with the package. It gets the address and the token from
+`skymote chat` is [acp-cli](https://github.com/dravengarden/acp-cli), which comes with it. It gets the address and the token from
 `skymote`, so there is nothing else to set up. `?` shows its keys, and its settings are in `~/.config/acp-cli/config.toml`. Without a terminal,
 or on a machine that has no access yet, `skymote` alone prints the help. `SKYMOTE_ACP_CLI` names another program to use.
 
@@ -43,6 +57,7 @@ create another. The token is never shown unless `--print` says so.
 ```bash
 skymote machines add hawk --save -C my-skymote --url https://<address>      # this machine
 skymote machines add falcon --print -C my-skymote | ssh falcon skymote login --url https://<address>
+ssh server skymote machines add laptop --print -C my-skymote | skymote login --url https://<address>       # the same from the other side
 skymote machines                                                            # who has access, and when it was last used
 skymote machines revoke falcon
 ```

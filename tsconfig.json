@@ -4,5 +4,5 @@
     "strict": true, "noUncheckedIndexedAccess": true, "noUnusedLocals": true, "noEmit": true, "skipLibCheck": true,
     "erasableSyntaxOnly": true, "allowImportingTsExtensions": true, "types": ["@cloudflare/workers-types", "node"]
   },
-  "include": ["packages"]
+  "include": ["packages", "scripts"]
 }

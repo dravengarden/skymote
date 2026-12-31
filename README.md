@@ -61,7 +61,7 @@ The loop is [Pi Durable](https://github.com/earendil-works/pi), on Cloudflare Du
 
 ## Get started
 
-You need [Nix](https://nixos.org/download/), a Cloudflare account with the Workers Paid plan, and a login with `wrangler login`.
+You need [Nix](https://nixos.org/download/) or [Node 24](docs/deploy.md#the-command), a Cloudflare account with the Workers Paid plan, and a login with `wrangler login`.
 
 1. Describe your deployment in `my-skymote/skymote.jsonc`:
 
@@ -95,6 +95,16 @@ You need [Nix](https://nixos.org/download/), a Cloudflare account with the Worke
 
 4. Its commands run in [Cloudflare Containers](docs/containers.md). To use your own hardware, too, [connect a machine](docs/runner.md). This takes
    an x86-64 NixOS machine with KVM.
+
+### On your other computers
+
+Only the deployment needs Nix or Node. To use Skymote from a Mac with Apple silicon or any Linux, install the command by itself:
+
+```bash
+curl -fsSL https://dravengarden.github.io/skymote/install.sh | sh
+```
+
+Then [give that computer a token](docs/command.md#machines).
 
 ## Use it from anywhere
 

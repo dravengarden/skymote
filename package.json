@@ -7,6 +7,7 @@
     "packages/*"
   ],
   "scripts": {
+    "build": "node scripts/build.ts",
     "typecheck": "tsc -p .",
     "test": "node --test 'packages/*/test/*.test.ts' test/*.test.ts",
     "test:worker": "node --test --test-concurrency=1 'packages/skymote/test/worker/*.test.ts'",

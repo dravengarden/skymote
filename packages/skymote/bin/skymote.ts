@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { spawn } from "node:child_process"; import { accessSync, chmodSync, constants, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"; import { homedir } from "node:os"; import path from "node:path"; import { createInterface } from "node:readline/promises"; import { parseArgs } from "node:util";
+import { spawn } from "node:child_process"; import { accessSync, chmodSync, constants, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs"; import { homedir } from "node:os"; import path from "node:path"; import { createInterface } from "node:readline/promises"; import { parseArgs } from "node:util";
+import about from "../package.json" with { type: "json" };
 import type { Use } from "../src/budget.ts";
 import type { End, Entry } from "../src/events.ts";
 import { TOKEN } from "../src/machines.ts";
@@ -10,6 +11,7 @@ import type { SessionInfo } from "../src/sessions.ts";
 
 const OPTIONS = {
   json: { type: "boolean", about: "one JSON value on stdout and nothing else there; also for errors" },
+  version: { type: "boolean", about: "the version of this command" },
   help: { type: "boolean", short: "h", about: "help, also for one command" },
   session: { type: "string", short: "s", value: "id", about: "continue this session" },
   resume: { type: "boolean", about: "choose an earlier session" },
@@ -167,10 +169,13 @@ async function follow(id: string, last?: number) {
   }
 }
 
+/** One file without Node and without the source of the Workers, as scripts/build.ts makes it. */
+const STANDALONE = import.meta.dirname.startsWith("/$bunfs");
 const terminal = () => !json && process.stdin.isTTY === true && process.stdout.isTTY === true;
 /** The program for `chat`. The package brings it along; a checkout takes the one that is installed. */
 function client(): string | undefined {
   const own = process.env["SKYMOTE_ACP_CLI"]; if (own) return own;
+  if (STANDALONE) return path.join(path.dirname(realpathSync(process.execPath)), "acp-cli");
   return (process.env["PATH"] ?? "").split(path.delimiter).filter((dir) => path.isAbsolute(dir)).map((dir) => path.join(dir, "acp-cli")).find((file) => { try { accessSync(file, constants.X_OK); return true; } catch { return false; } });
 }
 async function chat(resume: string[]) {
@@ -186,6 +191,7 @@ async function chat(resume: string[]) {
 
 /** What Wrangler can do, with the source this command belongs to. Loaded only here, so that the other commands start without it. */
 async function deployment() {
+  if (STANDALONE) throw new Problem("needs_source", "This needs the source of Skymote, which the downloaded program does not have", { hint: "See https://github.com/dravengarden/skymote/blob/main/docs/deploy.md#the-command" });
   const [{ apply }, { Wrangler }, { readDirectory }, { addMachine }] = await Promise.all([import("../src/apply/apply.ts"), import("../src/apply/cloud.ts"), import("../src/apply/directory.ts"), import("../src/apply/enroll.ts")]);
   const root = path.resolve(import.meta.dirname, "../../..");
   return { apply, readDirectory, addMachine, root, wrangler: (profile: string | undefined) => new Wrangler(root, profile) };
@@ -263,7 +269,8 @@ try {
   values = parsed.values;
   const words = parsed.positionals, two = words.slice(0, 2).join(" "), command = two in COMMANDS && words.length > 1 ? two : words[0] ?? (!values.help && terminal() && client() && setting("url") && setting("token") ? "chat" : "help"), args = words.slice(command.split(" ").length);
   if (!Object.hasOwn(COMMANDS, command)) throw usage(`There is no command \`${command}\``, `To give Skymote a task: skymote ask ${JSON.stringify(words.join(" "))}`);
-  if (command === "help" || values.help) {
+  if (values.version && !words.length) console.log(json ? JSON.stringify({ version: about.version }) : `skymote ${about.version}`);
+  else if (command === "help" || values.help) {
     const about = command === "help" ? args.join(" ") : command;
     if (about && !Object.hasOwn(COMMANDS, about)) throw usage(`There is no command \`${about}\``);
     const text = help(about || undefined); console.log(json ? JSON.stringify(text) : text);

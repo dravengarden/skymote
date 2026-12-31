@@ -8,7 +8,7 @@
     in {
       devShells = each (pkgs: {
         default = pkgs.mkShell {
-          packages = with pkgs; [ nodejs_24 jq cloudflared ] ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ cargo rustc clippy rustfmt gcc ];
+          packages = with pkgs; [ nodejs_24 bun jq cloudflared ] ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ cargo rustc clippy rustfmt gcc ];
         };
       });
       packages = nixpkgs.lib.recursiveUpdate (each (pkgs: { skymote = pkgs.callPackage ./nix/command.nix { }; }))

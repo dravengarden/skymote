@@ -1,0 +1,38 @@
+# A tag such as v0.1.0 publishes the command for each system.
+name: release
+on:
+  push: { tags: ["v*"] }
+permissions: { contents: read }
+jobs:
+  build:
+    strategy:
+      matrix: { runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-latest] }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v6
+        with: { node-version: 24 }
+      - uses: oven-sh/setup-bun@v2
+        with: { bun-version: 1.4.5 }
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run build
+      - name: The tag is the version
+        run: test "$(dist/skymote/skymote --version)" = "skymote ${GITHUB_REF_NAME#v}"
+      - run: dist/skymote/acp-cli --version
+      - if: runner.os == 'macOS'
+        run: codesign --verify --strict dist/skymote/skymote dist/skymote/acp-cli
+      - run: node --test packages/skymote/test/cli.test.ts
+        env: { SKYMOTE_TEST_PROGRAM: "${{ github.workspace }}/dist/skymote/skymote" }
+      - uses: actions/upload-artifact@v7
+        with: { name: "${{ matrix.runner }}", path: "dist/*.tar.gz", if-no-files-found: error }
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { merge-multiple: true }
+      - run: sha256sum *.tar.gz | tee SHA256SUMS
+      - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes *.tar.gz SHA256SUMS
+        env: { GH_TOKEN: "${{ github.token }}" }

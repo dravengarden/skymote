@@ -192,7 +192,7 @@ return await Promise.all(names.map((id) =&gt;
 <section id="start">
   <div class="wrap">
     <h2>部署你自己的</h2>
-    <p class="intro">你需要 Nix、一个开通了 Workers Paid 套餐的 Cloudflare 账号，并用 <code>wrangler login</code> 登录。</p>
+    <p class="intro">你需要 Nix 或 <a href="https://github.com/dravengarden/skymote/blob/main/docs/deploy.md">Node 24</a>、一个开通了 Workers Paid 套餐的 Cloudflare 账号，并用 <code>wrangler login</code> 登录。</p>
     <ol class="steps">
       <li><div><h3>写下配置</h3><p>一个文件描述整个部署。需要的话，再加上 <code>instructions.md</code> 和 skills。</p></div>
 <pre tabindex="0" data-lang="jsonc"><code>// my-skymote/skymote.jsonc
@@ -223,6 +223,8 @@ skymote    # or talk to it</code></pre></li>
     </ol>
 
     <h2 class="later">从哪里都能用</h2>
+    <p class="intro">你的其他电脑不需要 Nix，也不需要 Node。下面这条命令可以把它装到 Apple 芯片的 Mac 或 Linux 上。</p>
+<pre tabindex="0" data-lang="sh"><code>curl -fsSL https://dravengarden.github.io/skymote/install.sh | sh</code></pre>
     <dl class="cases">
       <div><dt>从终端</dt><dd>运行 <code>skymote</code> 就能开始对话。随时可以关掉，之后再回来继续。 <a href="https://github.com/dravengarden/skymote/blob/main/docs/command.md">命令说明（英文）</a></dd></div>
       <div><dt>从脚本和其他 agent</dt><dd>每条命令都支持 <code>--json</code>，退出码固定，不会中途提问。</dd></div>

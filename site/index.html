@@ -192,7 +192,7 @@ return await Promise.all(names.map((id) =&gt;
 <section id="start">
   <div class="wrap">
     <h2>Set up your own</h2>
-    <p class="intro">You need Nix, a Cloudflare account with the Workers Paid plan, and a login with <code>wrangler login</code>.</p>
+    <p class="intro">You need Nix or <a href="https://github.com/dravengarden/skymote/blob/main/docs/deploy.md">Node 24</a>, a Cloudflare account with the Workers Paid plan, and a login with <code>wrangler login</code>.</p>
     <ol class="steps">
       <li><div><h3>Describe it</h3><p>One file holds the whole deployment. Add <code>instructions.md</code> and skills if you like.</p></div>
 <pre tabindex="0" data-lang="jsonc"><code>// my-skymote/skymote.jsonc
@@ -223,6 +223,8 @@ skymote    # or talk to it</code></pre></li>
     </ol>
 
     <h2 class="later">Use it from anywhere</h2>
+    <p class="intro">Your other computers need neither Nix nor Node. This installs the command on a Mac with Apple silicon, or on Linux.</p>
+<pre tabindex="0" data-lang="sh"><code>curl -fsSL https://dravengarden.github.io/skymote/install.sh | sh</code></pre>
     <dl class="cases">
       <div><dt>From a terminal</dt><dd><code>skymote</code> opens a conversation. Close it, and come back to it later. <a href="https://github.com/dravengarden/skymote/blob/main/docs/command.md">The command</a></dd></div>
       <div><dt>From scripts and other agents</dt><dd>Every command has <code>--json</code>, with fixed exit codes and no questions.</dd></div>

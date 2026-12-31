@@ -1,5 +1,21 @@
 # Deploy
 
+## The command
+
+`apply` and `machines add` build and deploy the Workers from their source, with the login of Wrangler. There are two ways to run them:
+
+```bash
+nix run github:dravengarden/skymote#skymote -- apply my-skymote
+
+# or with Node 24
+git clone https://github.com/dravengarden/skymote && cd skymote && npm ci --ignore-scripts
+node packages/skymote/bin/skymote.ts apply ../my-skymote
+```
+
+The [downloaded program](command.md#install) is for everything else. It has no source, so it cannot deploy.
+
+## The directory
+
 A directory describes a deployment, and one command makes it true:
 
 ```

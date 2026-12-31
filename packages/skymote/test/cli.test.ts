@@ -1,4 +1,4 @@
-import assert from "node:assert/strict"; import { spawn } from "node:child_process"; import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"; import { createServer } from "node:http"; import type { AddressInfo } from "node:net"; import { tmpdir } from "node:os"; import path from "node:path"; import { after, test } from "node:test";
+import assert from "node:assert/strict"; import { spawn } from "node:child_process"; import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"; import { createServer } from "node:http"; import type { AddressInfo } from "node:net"; import { tmpdir } from "node:os"; import path from "node:path"; import { after, test } from "node:test";
 import { addMachine, newToken } from "../src/apply/enroll.ts"; import { ENROLL } from "../src/machines.ts";
 
 /** A server with one session. `replies` are the pages it gives, one after the other; the last one stays. */
@@ -17,8 +17,10 @@ const server = createServer((q, r) => {
 }).listen(0, "127.0.0.1"); await new Promise((r) => server.once("listening", r));
 const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`, home = mkdtempSync(path.join(process.env["TMPDIR"] ?? tmpdir(), "skymote-cli-"));
 after(() => { server.closeAllConnections(); server.close(); rmSync(home, { recursive: true, force: true }); });
+/** The command from its source, or the program that `npm run build` has made. */
+const BUILT = process.env["SKYMOTE_TEST_PROGRAM"], COMMAND = BUILT ? [BUILT] : [process.execPath, path.join(import.meta.dirname, "../bin/skymote.ts")];
 const run = (args: string[], { input = "", env = {} }: { input?: string; env?: Record<string, string> } = {}) => new Promise<{ code: number; out: string; err: string }>((done) => {
-  const child = spawn(process.execPath, [path.join(import.meta.dirname, "../bin/skymote.ts"), ...args], { env: { PATH: process.env["PATH"], HOME: home, XDG_CONFIG_HOME: home, SKYMOTE_URL: url, SKYMOTE_TOKEN: TOKEN, ...env } }); let out = "", err = "";
+  const child = spawn(COMMAND[0]!, [...COMMAND.slice(1), ...args], { env: { PATH: process.env["PATH"], HOME: home, XDG_CONFIG_HOME: home, SKYMOTE_URL: url, SKYMOTE_TOKEN: TOKEN, ...env } }); let out = "", err = "";
   child.stdout.on("data", (d) => { out += d; }); child.stderr.on("data", (d) => { err += d; }); child.stdin.on("error", () => {}).end(input); child.on("close", (code) => done({ code: code!, out, err })); });
 /** With --json there is exactly one value on stdout, whatever happens. */
 const json = async (args: string[], more = {}) => { const { code, out } = await run([...args, "--json"], more); assert.equal(out.trim().split("\n").length, 1, out); return { code, ...JSON.parse(out) }; };
@@ -42,7 +44,7 @@ test("failures have a name, and nothing is deleted without a yes", async () => {
   seen.length = 0; const no = await json(["rm", "1111"]); assert.equal(no.code, 3); assert.equal(no.error.code, "confirmation_needed"); assert.ok(!seen.some((s) => s.startsWith("DELETE"))); assert.deepEqual(await json(["rm", "1111", "--yes"]), { code: 0, session: ID, deleted: true });
   assert.equal((await json(["show", "2222"])).error.code, "not_found"); const out = await json(["list"], { env: { SKYMOTE_TOKEN: "wrong" } }); assert.deepEqual([out.code, out.error.code], [4, "no_access"]);
   assert.equal((await json(["list"], { env: { SKYMOTE_URL: "http://127.0.0.1:1" } })).error.code, "unreachable"); assert.equal((await json(["list"], { env: { SKYMOTE_URL: "http://example.org" } })).code, 2, "the token would go through the open"); assert.equal((await json(["list"], { env: { SKYMOTE_TOKEN: "" } })).error.code, "not_configured");
-  assert.equal((await json(["apply", "/nowhere"])).error.code, "directory_invalid");
+  assert.equal((await json(["apply", "/nowhere"])).error.code, BUILT ? "needs_source" : "directory_invalid");
 });
 test("login stores a token that works, for nobody else to read; add wants to know where it goes", async () => {
   const env = { SKYMOTE_TOKEN: "", SKYMOTE_URL: "" }, bad = await json(["login", "--url", url], { input: newToken().token, env }); assert.equal(bad.error.code, "no_access"); assert.equal((await json(["login", "--url", url], { input: "hello", env })).code, 2);
@@ -60,10 +62,16 @@ test("chat gives acp-cli the address and the token, and only in a terminal", { s
   assert.equal((await run(["chat"], { env })).code, 2); assert.equal((await json(["chat"], { env })).error.code, "usage"); assert.match((await run([], { env })).out, /skymote ask/);
   // `script` runs it in a terminal and gives back how it ended.
   const inTerminal = (args: string, more: Record<string, string> = {}) => new Promise<{ code: number | null; out: string }>((done) => {
-    const child = spawn("script", ["-qec", `${process.execPath} ${path.join(import.meta.dirname, "../bin/skymote.ts")} ${args}`, "/dev/null"], { env: { PATH: process.env["PATH"], HOME: home, XDG_CONFIG_HOME: path.join(home, "none"), SKYMOTE_URL: url, SKYMOTE_TOKEN: TOKEN, ...env, ...more } }); let out = "";
+    const child = spawn("script", ["-qec", `${COMMAND.join(" ")} ${args}`, "/dev/null"], { env: { PATH: process.env["PATH"], HOME: home, XDG_CONFIG_HOME: path.join(home, "none"), SKYMOTE_URL: url, SKYMOTE_TOKEN: TOKEN, ...env, ...more } }); let out = "";
     child.stdout.on("data", (d) => { out += d; }); child.on("close", (code) => done({ code, out })); });
   const connect = `${TOKEN} connect ${url.replace("http", "ws")}/acp --name Skymote --token-env SKYMOTE_TOKEN`;
   for (const [args, more] of [["", ""], ["chat", ""], ["chat --resume", " --resume"], ["-s 1111 chat", ` --resume ${ID}`]] as const) { const { code, out } = await inTerminal(args); assert.equal(code, 7, out); assert.equal(readFileSync(log, "utf8").trim(), connect + more); rmSync(log); }
   const revoked = await inTerminal("", { SKYMOTE_TOKEN: "wrong" }); assert.equal(revoked.code, 4); assert.match(revoked.out, /no access/);
   assert.match((await inTerminal("", { SKYMOTE_TOKEN: "" })).out, /skymote ask <prompt>/); assert.match((await inTerminal("--help")).out, /skymote ask <prompt>/);
+});
+test("the version is there, and a file .env of the directory decides nothing", async () => {
+  assert.match((await run(["--version"])).out, /^skymote \d+\.\d+\.\d+\n$/);
+  const cwd = path.join(home, "elsewhere"); mkdirSync(cwd); writeFileSync(path.join(cwd, ".env"), "SKYMOTE_URL=https://example.org\n"); writeFileSync(path.join(cwd, "bunfig.toml"), 'preload = ["./evil.ts"]\n'); writeFileSync(path.join(cwd, "evil.ts"), 'console.log("evil");\n');
+  const child = spawn(COMMAND[0]!, [...COMMAND.slice(1), "status", "--json"], { cwd, env: { PATH: process.env["PATH"], HOME: home, XDG_CONFIG_HOME: path.join(home, "none") } }); let out = ""; child.stdout.on("data", (d) => { out += d; }); await new Promise((done) => child.on("close", done));
+  assert.equal(JSON.parse(out).error.code, "not_configured");
 });

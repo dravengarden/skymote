@@ -6,3 +6,4 @@ node_modules/
 spike/.state/
 result
 runner/target
+dist/

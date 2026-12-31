@@ -1,6 +1,6 @@
 # skymote
 
-- The design is `docs/design.md`. Change it when a test proves it wrong.
+- The design is `docs/design.md`. Change it when a test proves it wrong. `docs/architecture.md` describes what is built; change it with the code.
 - `spike/` is throwaway code for stage 0. Nothing may import it later.
 - `README.md` is the entry for people who do not know Skymote; details belong into `docs/`. `site/` is the website: plain files, no build, no
   requests to other hosts. Both show a real run. Never invent output or numbers for them.

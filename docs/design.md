@@ -6,6 +6,8 @@ Status: stages 0 and 1 are done, see the results of [stage 0](stage-0.md) and [s
 v16 adds the Agent Client Protocol (section 11). v14 replaces bubblewrap with a virtual machine per sandbox; v15 replaces single requests to the machine with one connection. v10 was reviewed by Astra 6.3 Max and its findings are fixed here. v11 was not reviewed: it puts our own machines
 first and replaces our own hub and tunnel with Cloudflare's. v9.1 stays in `history/cloud-agent-plan-v9.1.md` as history.
 
+This page has the reasons and the measurements. For how the parts fit together, start with the [architecture](architecture.md).
+
 ## 1. Principles
 
 1. **One loop.** Pi Durable, through `PiHarness` from the Cloudflare Agents SDK. No agent adapters.

@@ -1,9 +1,13 @@
 # Skymote
 
-**An agent in the sky, with hands where you need them.** · [Website](https://dravengarden.github.io/skymote/) · [中文](https://dravengarden.github.io/skymote/zh/)
+**A freehand agent in the sky, inside walls you set.** · [Website](https://dravengarden.github.io/skymote/) · [中文](https://dravengarden.github.io/skymote/zh/)
 
-Skymote is a small agent that you deploy to your own Cloudflare account. It keeps working when your laptop is closed. It does its work in
-sandboxes, and they can be in different places:
+Skymote gives the model one tool and leaves the rest to it: no fixed workflow, and no question before each step. This is the idea of Microsoft's
+[Freehand](https://github.com/microsoft/FreeHand), in another place. Freehand runs on your computer with your permissions. Skymote runs in your own
+Cloudflare account, keeps working when your laptop is closed, and does its work in sandboxes. They share no code; see
+[how they differ](docs/architecture.md#skymote-and-freehand).
+
+The sandboxes can be in different places:
 
 | Where | Sandbox | |
 |---|---|---|
@@ -57,7 +61,8 @@ return await Promise.all(names.map((id) =>
   sent. This is an estimate from list prices, so the bill can differ a little.
 - **It sleeps when idle.** Beyond the $5 Workers Paid plan, the model and containers, normal use is expected to cost nothing extra.
 
-The loop is [Pi Durable](https://github.com/earendil-works/pi), on Cloudflare Durable Objects.
+The loop is [Pi Durable](https://github.com/earendil-works/pi), on Cloudflare Durable Objects. All parts are described in the
+[architecture](docs/architecture.md).
 
 ## Get started
 
@@ -128,6 +133,7 @@ Then [give that computer a token](docs/command.md#machines).
 
 | | |
 |---|---|
+| [Architecture](docs/architecture.md) | The parts, the way of a prompt and a command, where data is, who trusts whom |
 | [Deploy](docs/deploy.md) | All settings, plans for agents, going back |
 | [Cloudflare Containers](docs/containers.md) | Sizes, cost, what is kept and what can be lost |
 | [Connect a machine](docs/runner.md) | Tunnel, NixOS module, limits |

@@ -67,12 +67,13 @@ pre { margin: 0; padding: 1.25rem; overflow-x: auto; background: var(--panel); b
 .bar a { display: inline-flex; align-items: center; min-height: 44px; color: var(--ink); text-decoration: none; font-size: 1rem; }
 .bar a:hover { text-decoration: underline; }
 .bar nav { display: flex; align-items: center; gap: clamp(1rem, 2.5vw, 2rem); }
-.bar .name { gap: .6rem; font-weight: 650; font-size: 1.2rem; }
+.bar .name { --base: .1em; font-weight: 700; font-size: 1.6rem; line-height: 1; letter-spacing: -.02em; }
+.bar .name:hover { text-decoration: none; }
 .lang { white-space: nowrap; }
 .lang { white-space: nowrap; }
-.logo { width: 32px; height: 32px; }
-.logo path { fill: none; stroke: currentColor; stroke-width: 4.2; stroke-linecap: round; }
-.logo circle { fill: var(--mote); }
+/* The o is the mote. The letter stays in the text, unseen, and gives the place. */
+.name i { position: relative; padding-inline: .02em; font-style: normal; color: transparent; }
+.name i::before { content: ""; position: absolute; left: 50%; bottom: calc(var(--base) - .012em); width: 1.05ex; height: 1.05ex; translate: -50% 0; border-radius: 50%; background: var(--mote); }
 .theme { display: none; gap: 2px; padding: 3px; border-radius: 99px; background: color-mix(in srgb, var(--ink) 10%, transparent); }
 .js .theme { display: inline-flex; }
 .theme button { display: grid; place-items: center; width: 36px; height: 36px; padding: 0; border: 0; border-radius: 99px; background: none; color: var(--ink); cursor: pointer; }

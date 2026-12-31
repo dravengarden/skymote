@@ -1,10 +1,10 @@
 # Skymote
 
-**A CodeAct agent in your own cloud.** · [Website](https://dravengarden.github.io/skymote/) · [中文](https://dravengarden.github.io/skymote/zh/)
+**A general agent in your own cloud.** · [Website](https://dravengarden.github.io/skymote/) · [中文](https://dravengarden.github.io/skymote/zh/)
 
-Skymote acts by writing code. The model has a single tool, which runs JavaScript, and everything else is a function in it. This way of working is
-known as [CodeAct](https://arxiv.org/abs/2402.01030). Skymote runs in your own Cloudflare account and keeps working when your laptop is closed. Commands run in
-sandboxes, and they can be in different places:
+Give Skymote a task in plain words and close your laptop. It works on it in your own Cloudflare account, and has the answer ready when you come
+back: a calculation, a comparison, a cleaned-up table, or a look into some software. When it needs a computer, it starts sandboxes, and they can be
+in different places:
 
 | Where | Sandbox | |
 |---|---|---|
@@ -16,30 +16,30 @@ sandboxes, and they can be in different places:
 Here it uses three sandboxes on one server:
 
 ```console
-$ skymote ask 'Clone sindresorhus/is, slugify and p-map from GitHub, each in a sandbox of its own,
-  in parallel. Tell me for each: tracked files, version, last commit date.'
+$ skymote ask 'I save $500 a month for 20 years. Compare three plans by simulating 10,000 futures for each:
+  calm (3% a year, deviation 4%), balanced (5%, deviation 10%) and bold (7%, deviation 16%). …'
 
-All three cloned in parallel, each in its own sandbox:
-
-| Repo                  | Tracked files | Version | Last commit date |
-|-----------------------|---------------|---------|------------------|
-| sindresorhus/is       | 19            | 8.1.0   | 2026-12-24       |
-| sindresorhus/slugify  | 13            | 4.0.1   | 2026-11-09       |
-| sindresorhus/p-map    | 17            | 7.1.2   | 2026-12-05       |
+| Plan     | Typical result | Bad case (worst tenth) | Less than paid in |
+|----------|---------------:|-----------------------:|------------------:|
+| Calm     |       $162,916 |               $142,078 |             0.24% |
+| Balanced |       $195,904 |               $138,032 |             3.60% |
+| Bold     |       $229,058 |               $130,292 |             6.80% |
 ```
 
-This is a real run, slightly shortened. It took 13.5 seconds, and the model cost $0.0012.
+This is a real run, shortened. It took 40 seconds, and the model cost $0.006. The returns are assumptions of the question, so this is arithmetic and
+not financial advice.
 
 ## How it works
 
+Inside, it is a [CodeAct](https://arxiv.org/abs/2402.01030) agent: the model has a single tool, which runs JavaScript, and everything else is a function in it.
 One step of the model is one script. It can start three machines, run a command in each, and return only what matters. The model does not read
 the results in between. [More about this](docs/architecture.md#why-code).
 
 ```js
-const names = ["is", "slugify", "p-map"];
-await Promise.all(names.map((id) => tools.sandbox_create({ id })));
-return await Promise.all(names.map((id) =>
-  tools.sandbox_exec({ id, command: `git clone --quiet https://github.com/sindresorhus/${id} repo && …` })));
+const ids = ["calm", "balanced", "bold"];
+await Promise.all(ids.map((id) => tools.sandbox_create({ id })));
+await Promise.all(ids.map((id) => tools.sandbox_write({ id, path: "sim.py", content: script })));
+return await Promise.all(ids.map((id) => tools.sandbox_exec({ id, command: `python3 sim.py ${params[id].join(" ")}` })));
 ```
 
 ```text
@@ -119,6 +119,7 @@ Then [give that computer a token](docs/command.md#machines).
 
 ## Limits today
 
+- It cannot browse the web. A sandbox reaches public npm packages and GitHub repositories at most.
 - One user per deployment. Several machines and services can act for that user.
 - Models from Workers AI only.
 - A server of yours has to run NixOS on x86-64.

@@ -71,7 +71,7 @@ pre { margin: 0; padding: 1.25rem; overflow-x: auto; background: var(--panel); b
 .lang { white-space: nowrap; }
 .lang { white-space: nowrap; }
 .logo { width: 32px; height: 32px; }
-.logo path { fill: none; stroke: currentColor; stroke-width: 3.2; stroke-linecap: round; stroke-linejoin: round; }
+.logo path { fill: none; stroke: currentColor; stroke-width: 4.2; stroke-linecap: round; }
 .logo circle { fill: var(--mote); }
 .theme { display: none; gap: 2px; padding: 3px; border-radius: 99px; background: color-mix(in srgb, var(--ink) 10%, transparent); }
 .js .theme { display: inline-flex; }
@@ -121,7 +121,7 @@ section:not(.ground) + section { padding-top: 0; }
 .intro { max-width: 40rem; margin-top: 1.1rem; color: var(--soft); }
 .run { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); gap: 2rem clamp(2rem, 5vw, 4.5rem); margin-top: 3rem; }
 .run h3 { margin-bottom: .75rem; }
-.ask { font-size: 1.25rem; line-height: 1.45; margin-bottom: 2.25rem; }
+.ask { font-size: 1.15rem; line-height: 1.45; margin-bottom: 2.25rem; }
 .scroll { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 th, td { padding: .6rem .75rem .6rem 0; text-align: left; border-bottom: 1px solid var(--line); white-space: nowrap; }

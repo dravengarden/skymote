@@ -67,6 +67,26 @@ A cylinder keeps data. `cloudflared` opens the tunnel from your side, so your se
 | `Box` | One object per container. Starts it, saves its disk, and remembers its commands | [`sandbox-container`](../packages/sandbox-container/) |
 | Runner | A Rust program on your server. Checks the token again, and runs commands in Firecracker virtual machines | [`runner/`](../runner/) |
 
+## Why code
+
+An agent usually answers with a tool call in JSON, reads the result, and answers with the next one. In [CodeAct](https://arxiv.org/abs/2402.01030) the action
+is a piece of code. The paper used Python, and found up to 20% higher success rates than with JSON or text. Skymote uses JavaScript in QuickJS:
+
+| | One tool call after another | A script |
+|---|---|---|
+| Three sandboxes, a command in each | Six calls, and the model reads six results | One script, one result |
+| Loops and conditions | The model decides again each time | Part of the script |
+| Long output | Goes into the conversation | Stays in the script unless it returns it |
+| Many functions | Each one is described in the prompt | Looked up with `api("<namespace>")` when needed |
+
+- The model is offered `codemode` and nothing else. Functions such as `sandbox_exec` can be called by a script only.
+- The script decides, the sandbox works. Shell commands never run in QuickJS, and scripts never run in a sandbox.
+- A script is limited in processor time, memory, total time and output. See [quotas](design.md#4-quotas).
+- After a restart the script runs again from the start, and finished calls return their recorded results. So it arrives at the same place
+  without doing the work twice.
+
+More: [the one tool](design.md#3-the-one-tool), [looking up functions](design.md#31-progressive-disclosure).
+
 ## The way of a prompt
 
 ```mermaid
@@ -178,24 +198,6 @@ flowchart LR
 
 The layers around a virtual machine and what remains risky: [one virtual machine per sandbox](design.md#52-one-virtual-machine-per-sandbox),
 [security](design.md#8-security), [downloads](downloads.md#what-remains).
-
-## Skymote and Freehand
-
-[Freehand](https://github.com/microsoft/FreeHand) by Microsoft leaves the decisions to the model: one tool, a short prompt, no fixed workflow and no question
-before each step. Skymote follows the same idea in another place. It is a separate project and shares no code with Freehand.
-
-| | Freehand | Skymote |
-|---|---|---|
-| The one tool | `bash` | JavaScript, which starts commands in sandboxes |
-| Runs | On your computer, with your permissions | In your Cloudflare account |
-| Boundary | You put a container or virtual machine around it | Built in: one sandbox or several, and none sees your files |
-| Time of a command | Chosen by the model | Chosen by the model, at most 10 minutes |
-| Old messages | The model edits its own context | Pi summarizes them automatically |
-| Context, cost and time | Shown to the model after every turn | Budgets are enforced outside, and the cost is shown to you |
-| Prompt | Describes, without rules | Short, with a few rules for scripts and sandboxes |
-
-The authors of Freehand found that this style pays off with frontier models, and that smaller ones do better with more guidance. Skymote uses
-the model that you set in `model.id`, from Workers AI.
 
 ## Change it
 

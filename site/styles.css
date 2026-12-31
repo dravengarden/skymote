@@ -71,7 +71,7 @@ pre { margin: 0; padding: 1.25rem; overflow-x: auto; background: var(--panel); b
 .lang { white-space: nowrap; }
 .lang { white-space: nowrap; }
 .logo { width: 32px; height: 32px; }
-.logo path { fill: currentColor; }
+.logo path { fill: none; stroke: currentColor; stroke-width: 3.2; stroke-linecap: round; stroke-linejoin: round; }
 .logo circle { fill: var(--mote); }
 .theme { display: none; gap: 2px; padding: 3px; border-radius: 99px; background: color-mix(in srgb, var(--ink) 10%, transparent); }
 .js .theme { display: inline-flex; }

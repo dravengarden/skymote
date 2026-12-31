@@ -1,13 +1,10 @@
 # Skymote
 
-**A freehand agent in the sky, inside walls you set.** · [Website](https://dravengarden.github.io/skymote/) · [中文](https://dravengarden.github.io/skymote/zh/)
+**A CodeAct agent in your own cloud.** · [Website](https://dravengarden.github.io/skymote/) · [中文](https://dravengarden.github.io/skymote/zh/)
 
-Skymote gives the model one tool and leaves the rest to it: no fixed workflow, and no question before each step. This is the idea of Microsoft's
-[Freehand](https://github.com/microsoft/FreeHand), in another place. Freehand runs on your computer with your permissions. Skymote runs in your own
-Cloudflare account, keeps working when your laptop is closed, and does its work in sandboxes. They share no code; see
-[how they differ](docs/architecture.md#skymote-and-freehand).
-
-The sandboxes can be in different places:
+Skymote acts by writing code. The model has a single tool, which runs JavaScript, and everything else is a function in it. This way of working is
+known as [CodeAct](https://arxiv.org/abs/2402.01030). Skymote runs in your own Cloudflare account and keeps working when your laptop is closed. Commands run in
+sandboxes, and they can be in different places:
 
 | Where | Sandbox | |
 |---|---|---|
@@ -35,8 +32,8 @@ This is a real run, slightly shortened. It took 13.5 seconds, and the model cost
 
 ## How it works
 
-The model has a single tool: it writes JavaScript. Everything else is a function that the script calls, so one step can start three machines,
-run a command in each, and return only what matters.
+One step of the model is one script. It can start three machines, run a command in each, and return only what matters. The model does not read
+the results in between. [More about this](docs/architecture.md#why-code).
 
 ```js
 const names = ["is", "slugify", "p-map"];

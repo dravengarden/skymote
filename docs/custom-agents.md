@@ -1,6 +1,7 @@
 # Custom agents
 
-**A proposal. Nothing on this page is built yet.**
+**A proposal. Nothing on this page is built yet.** It was reviewed by Astra 6.3 Max in January 2027, by reading the code; the findings that
+hold are worked in. The behaviour after a restart still has to be proved by tests.
 
 Skymote works without any code, and everything about the agent can be changed in code. These are one product: the defaults are written with
 the same interface that you use.
@@ -11,78 +12,114 @@ the same interface that you use.
 file you get today's agent.
 
 ```ts
-import { defineAgent, fn } from "skymote";
+import { defineAgent, functions, fn } from "skymote";
 import { sandbox } from "skymote/sandbox";
+
+const shop = functions("shop", "Orders and stock.", {
+  orders: fn({
+    description: "Orders of one day.",
+    input: { type: "object", properties: { day: { type: "string" } }, required: ["day"] },
+    replay: "safe",
+    run: async ({ day }, { env }) => (await env.DB.prepare("SELECT * FROM orders WHERE day = ?").bind(day).all()).results,
+  }),
+});
 
 export default defineAgent({
   prompt: "You look after my shop.",
-  functions: {
-    shop: {
-      about: "Orders and stock.",
-      orders: fn({
-        description: "Orders of one day.",
-        input: { type: "object", properties: { day: { type: "string" } }, required: ["day"] },
-        repeat: "safe",
-        run: ({ day }, { env }) => env.DB.prepare("SELECT * FROM orders WHERE day = ?").bind(day).all(),
-      }),
-    },
-    sandbox: sandbox(),
-  },
+  parts: [shop, sandbox()],
 });
 ```
 
-A script calls `tools.shop__orders({ day })`. Remove the line `sandbox: sandbox()`, and the agent has no sandboxes.
+A script calls `tools.shop__orders({ day })`. Without `sandbox()` in the list, the agent has no sandboxes.
 
 | Field | Default | |
 |---|---|---|
-| `functions` | `sandbox()` if `skymote.jsonc` has `sandboxes` | Sets of functions for scripts |
+| `parts` | `[sandbox()]` if `skymote.jsonc` has `sandboxes`, otherwise none | What the agent can do |
 | `prompt` | The built-in role | Replaces the role. The rules for writing scripts stay, as a section of their own |
-| `model` | `model` in `skymote.jsonc` | Any provider of Pi |
-| `skills` | The folder `skills/` | |
-| `extensions` | None | Pi extensions, passed on unchanged |
-| `direct` | None | Names of functions the model sees as tools of its own, next to `codemode` |
+| `model` | `model` in `skymote.jsonc` | A provider of Pi, the model and its price, always together |
 | `limits` | Today's values | Time and output of a script, turns of a run |
 
-`skymote.jsonc` gets `bindings`, for D1, R2, KV and other Workers, and `secrets`, a list of names. `apply` shows both before it deploys.
+Skills stay in `skills/` and need no field.
 
-## Sandboxes are not special
+## A part
 
-`sandbox()` has to be possible with the public interface. Today the session calls the sandboxes directly in several places. A set of
-functions therefore gets these optional hooks, and the session loses its own knowledge of sandboxes:
+There is one concept. A part is a Pi extension, or a function that makes one for a session:
 
-| Hook | What sandboxes use it for |
-|---|---|
-| `section` | The types in the prompt |
-| `onPrompt` | Connecting early, while the model thinks |
-| `onScriptEnd` | Stopping commands that nobody waits for any more |
-| `onIdle` | Closing the connection |
-| `onDelete` | Destroying what the session has created |
+```ts
+type Part = PartExtension | ((session: PartSession) => PartExtension);
+type PartSession = { env; user; sessionId; store; loadSkill };     // made once per session object
+type PartExtension = Extension & { onRun?(); onIdle?(); onDelete?() };
+```
 
-If our own sandboxes cannot be built this way, the interface is not good enough.
+- `functions()` and `fn()` are helpers that produce such an extension. Any Pi extension works as it is.
+- Pi already has prompt sections and a hook for the end of a script, so there are none of our own.
+- `onRun` is called when a run begins, and when one goes on after a restart. `onIdle` is called when it has ended, also after an error.
+- `onDelete` must be repeatable, and work in an object that has just started. If it throws, the session's data stays and the deletion is
+  tried again. A part that can afford to leave something behind catches its own errors, as `sandbox()` does, because machines clean up by
+  themselves.
+- The alarm and the deletion of the database stay with the session.
 
-## Rules
+**Our own sandboxes are built this way.** If that is not possible, the interface is not good enough. The function of the part is made once, so
+that all calls share one `Sandboxes` with its queue and its transactions.
 
-- **Functions run in the Worker, not in QuickJS.** They have the network, bindings and secrets. The script only gets what they return.
-- **They are trusted code.** A function can do whatever the Worker can. A misled model can call every function it is given, with any
-  arguments, so a function should be able to do only what the agent may do.
-- **Interrupted calls are not repeated by default.** The script gets an error that says the outcome is unknown. With `repeat: "safe"` the
-  call runs again, with the same `id`, which can serve as an idempotency key.
+## Functions
+
+- **They run in the Worker, not in QuickJS.** They have the network, bindings and secrets. The script only gets what they return.
+- **They are trusted code.** A misled model can call every function it is given, with any arguments, so a function should be able to do only
+  what the agent may do.
+- **They return JSON.** `fn` declares an output schema, by default one that accepts any JSON. Without a schema Pi gives the script only text.
+- **An interrupted call is not repeated by default.** It may have happened or not, so it throws, and a script that wants to go on has to catch it:
+
+  ```js
+  try { await tools.shop__refund({ order }) } catch (e) { return "Unknown whether the refund went out: " + e.message }
+  ```
+
+- **With `replay: "safe"` it runs again**, but only in the same release. If the code has changed meanwhile, it counts as interrupted, because new
+  code would get old arguments. `fn` keeps the release with the call, in Pi's `memo`.
+- **`id` is for other services**, as an idempotency key. It is a UUID kept in `memo`. Pi's own task ids begin at 2 in every session, so they
+  are not unique outside of it.
+- **Every call has a deadline**, enforced with `withDeadline()`. Pi only passes the signal on.
 - **Long computing blocks the session.** Put it into another Worker and bind that.
-- **Every call has a deadline** and an abort signal, as now.
-- **A model without a price cannot have a budget.** `"budgets": false` has to be written out. Leaving the budget out stays an error.
+- **Names are checked when the session starts,** over all parts together. Two names that become the same in JavaScript, such as `a-b` and `a_b`,
+  would stop every script.
+
+If only the script Worker fails, the whole script ends with an error, as today.
+
+## What a Pi extension can break
+
+An extension can change any request and any tool. That is the freedom it is for, and it is your code. We only prevent accidents: the names
+`skymote` and `codemode` are taken, and our limits for scripts are applied last. An extension that raises the output limit of a model request
+makes the reservation too low; the budget still counts what the request really cost.
+
+## Model and budget
+
+- The price belongs to the model. It gets an optional `cacheWrite`, which is charged like input today and costs more with some providers.
+- All requests go through the meter, also compaction. `models: false` stays.
+- There is no switch to turn budgets off. Set a high one. A price of 0 becomes valid, for a model that costs nothing per token.
+- An existing session takes over a new model, prompt and limits before its next run. Instructions given by the client stay.
 
 ## Deploying
 
-- `apply` bundles `agent.ts` with the Worker. Its npm packages come from the `node_modules` of your directory.
-- The id of a plan covers the bundle, so a change in the code or in a package makes an old plan invalid.
-- Bindings and secrets cannot use the names Skymote needs.
-- Leaving out `sandboxes` will mean none. Today it means files in memory, which is useful only in tests.
+- `agent.ts`, `package.json`, a lockfile, `node_modules`, `tsconfig.json` and other source files become part of the directory.
+- `skymote` and `skymote/sandbox` are aliases for modules without the entry of the Worker. npm packages come from your `node_modules`.
+- **What was shown is what is deployed.** Today `apply` builds once to compare and again to deploy. It will build once, keep the result, and
+  deploy that with `--no-bundle`. The digest must not depend on where the directories are.
+- `bindings` in `skymote.jsonc` begins with D1, KV, R2 and other Workers. Each kind is compared with what is deployed, in both directions.
+- `secrets` is a list of names. `apply` says which have no value yet, and never shows a value. Names that Skymote uses are refused.
+- **Leaving out `sandboxes` will mean none.** Today it means files in memory, which is useful only in tests. `apply` shows it as a change, and the
+  release notes say so.
+- The prompt describes the functions that are installed, not what the settings say.
+
+## Later
+
+- Tools that the model sees next to `codemode`. They need a life cycle of their own, because everything today assumes that a script calls.
 
 ## Steps
 
 1. Move the sandboxes behind the interface, without changing what the agent does. The present tests must pass.
-2. Load `agent.ts`, with functions and a prompt. Deploy an example without any sandbox, and one that writes, interrupted in the middle.
-3. Bindings, secrets, other models, extensions and `direct`.
+2. Load `agent.ts`, with functions and a prompt, and build only once. Tests interrupt a function that writes, one that is safe, and one whose code has
+   changed. Deploy an example without any sandbox.
+3. Bindings, secrets, and other models with their prices.
 4. Describe it in the README and on the website as available.
 
 ## Fixed

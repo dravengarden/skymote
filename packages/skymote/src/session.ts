@@ -8,7 +8,7 @@ import { createModels, type Provider } from "@earendil-works/pi-ai/models";
 import { createRegistry, Harness, hook, LiveDoc, ROOT_CONVERSATION_ID, ToolTask, type ConversationView, type RunFailure, type ToolRegistration } from "@earendil-works/pi-durable";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { Sandboxes, withDeadline, type Pool } from "@skymote/sandbox";
+import { withDeadline } from "@skymote/sandbox";
 import { PiHarness, skills, type PiModel } from "agents/harness/pi";
 import { Lifecycle, LifecycleCapability, type LifecycleJobContext, type LifecycleJobOutcome } from "agents/lifecycle";
 import { createAI } from "agents/models/pi-ai";
@@ -20,16 +20,16 @@ import { budgetMeta, checkPrice, type Figures, type Refused } from "./budget.ts"
 import type { Env } from "./env.ts";
 import { entriesOf, type End, type Entry } from "./events.ts";
 import { metered, mostOf } from "./meter.ts";
-import { poolsOf } from "./pools.ts";
+import { partsFor, tell, type Part, type PartExtension } from "./part.ts";
 import { INSTRUCTIONS, roleOf, skillsSection } from "./prompt.ts";
 import { limitScript } from "./script-options.ts";
 import { DIRECTORY_LIMITS, keepMs } from "./sessions.ts";
 import { isHosted } from "./host.ts";
 import { treasuryOf } from "./treasury.ts";
-import { sandboxExtension } from "./tools.ts";
+import { sandbox, SANDBOX_PART } from "./tools.ts";
 
 const MB = 1024 * 1024;
-export const SESSION_LIMITS = { scriptMs: 60 * 60_000, scriptOutputTokens: 10_000, turns: 50, promptChars: 200_000, warnBytes: 500 * MB, maxBytes: 1024 * MB, skillMs: 30_000, abortMs: 30_000, signMs: 5 * 60_000 };
+export const SESSION_LIMITS = { scriptMs: 60 * 60_000, scriptOutputTokens: 10_000, turns: 50, promptChars: 200_000, warnBytes: 500 * MB, maxBytes: 1024 * MB, skillMs: 30_000, abortMs: 30_000, partMs: 45_000, signMs: 5 * 60_000 };
 export type PromptResult = { readonly operationId: string; readonly warning?: string } | { readonly refused: string; readonly budget?: Refused["budget"] };
 /** Where a prompt of an ACP client went. */
 export type Insertion = { readonly messageId: string } | { readonly refused: string; readonly budget?: Refused["budget"] } | { readonly cancelled: true } | { readonly unwatched: true };
@@ -60,7 +60,7 @@ export class Session extends DurableObject<Env> {
   /** A getter, because the harness below reads it while the object is constructed. */
   protected get limits() { return SESSION_LIMITS; }
   #ai?: ReturnType<typeof createAI>;
-  #sandboxes?: Sandboxes;
+  #made?: PartExtension[];
   #codemode?: ToolRegistration;
   #following?: Promise<void>;
   #erasing = false;
@@ -120,10 +120,10 @@ export class Session extends DurableObject<Env> {
   /** The only provider. The session puts the meter around it. */
   protected provider(): Provider { return this.#workersAI().provider; }
   protected skillSources(): SkillSource[] { return [r2(this.env.SKILLS, this.env.RELEASE === undefined ? {} : { prefix: `releases/${this.env.RELEASE}/skills/` })]; }
-  protected get sandboxed() { return this.env.SANDBOXES !== "off"; }
-  protected pools(): Record<string, Pool> { return poolsOf(this.env); }
-  protected get sandboxes() {
-    return (this.#sandboxes ??= new Sandboxes({ store: this.ctx.storage, pools: this.pools(), principal: this.#user() }));
+  /** What the agent can do, apart from running scripts. */
+  protected parts(): readonly Part[] { return this.env.SANDBOXES === "off" ? [] : [sandbox()]; }
+  get #parts() {
+    return (this.#made ??= partsFor(this.parts(), { env: this.env, user: this.#user(), store: this.ctx.storage, loadSkill: (name, signal) => this.#skillFiles(name, signal) }));
   }
 
   /** Counted in the same way as in `Treasury`: what a request can cost at most stays, unless its real cost becomes known. */
@@ -336,7 +336,7 @@ export class Session extends DurableObject<Env> {
 
   /**
    * Stop everything and delete all data. Can be repeated after a crash at any point; the directory does that. A step
-   * that fails does not prevent the deletion: machines remove sandboxes nobody uses by themselves.
+   * that fails does not prevent the deletion, except `onDelete` of a part.
    */
   async erase(): Promise<void> {
     if (this.#erased) return;
@@ -348,7 +348,10 @@ export class Session extends DurableObject<Env> {
     const clients = this.#subscribers.names;
     await step("last updates", () => this.#subscribers.settled());
     await step("clients", () => Promise.allSettled(clients.map((name) => this.env.CONNECTION.getByName(name).ended(this.#id()))));
-    await step("sandboxes", async () => { const left = await this.sandboxes.destroyAll(); if (left.length) console.error("erase: sandboxes left to their machine", left.length); });
+    // All of them have their turn. If one fails, what it remembers is still needed, and the directory repeats this.
+    const ends = await Promise.allSettled(this.#parts.map((part) => withDeadline(this.limits.partMs, undefined, part.name, async () => part.onDelete?.())));
+    const failed = ends.find((end) => end.status === "rejected");
+    if (failed) throw failed.reason;
     await step("alarms", () => this.lifecycle.disableAlarms());
     await step("dispose", () => this.lifecycle.dispose());
     await this.ctx.storage.deleteAll();
@@ -417,7 +420,7 @@ export class Session extends DurableObject<Env> {
     try {
       // A script can say nothing for an hour, and a client should not take that for the end.
       sign = setInterval(() => { if (this.#state.update.state === "running") this.#becomes({ state: "running" }); }, this.limits.signMs);
-      this.sandboxes.prepare(); // the model needs longer than the connection
+      tell(this.#parts, "onRun");
       const allowance = (await this.#directory().allowance(this.#id())) - (Date.now() - since);
       timer = setTimeout(() => { this.#timeUp = true; void this.harness.abort().catch(() => {}); }, Math.max(0, allowance));
       watch = await this.harness.session().watch();
@@ -445,7 +448,7 @@ export class Session extends DurableObject<Env> {
       })));
     } finally {
       clearTimeout(timer); clearInterval(sign);
-      this.sandboxes.release();
+      tell(this.#parts, "onIdle");
       await watch?.stop();
     }
   }
@@ -493,14 +496,13 @@ export class Session extends DurableObject<Env> {
     const tool = codemode.tools![0]!;
     registry.install({
       name: "skymote",
-      sections: [{ key: "role", tag: false, render: () => roleOf(this.sandboxed) }, ...(INSTRUCTIONS ? [{ key: "deployment", render: () => INSTRUCTIONS }] : [])],
+      sections: [{ key: "role", tag: false, render: () => roleOf(this.#parts.some((part) => part.name === SANDBOX_PART)) }, ...(INSTRUCTIONS ? [{ key: "deployment", render: () => INSTRUCTIONS }] : [])],
       hooks: [hook(ToolTask, {
         beforeTool: (call) => call.name === tool.name && !call.parent
           ? { arguments: { ...call.arguments, code: limitScript(String(call.arguments["code"]), { timeoutMs: this.limits.scriptMs, outputTokens: this.limits.scriptOutputTokens }) } } : undefined,
-        afterTool: async (call, _result, api) => { if (call.name === tool.name && !call.parent) await this.sandboxes.endScript(String(api.taskId)); return undefined; },
       })],
     });
-    if (this.sandboxed) registry.install(sandboxExtension(this.sandboxes, (name, signal) => this.#skillFiles(name, signal)));
+    for (const part of this.#parts) registry.install(part);
     registry.install(codemode);
     await this.#installSkills(registry);
     this.#installed = registry;

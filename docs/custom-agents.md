@@ -1,6 +1,6 @@
 # Custom agents
 
-**A proposal. Nothing on this page is built yet.** It was reviewed by Astra 6.3 Max in January 2027, by reading the code; the findings that
+**A proposal. Only step 1 is built: sandboxes are a part, see `packages/skymote/src/part.ts`. You cannot use `agent.ts` yet.** It was reviewed by Astra 6.3 Max in January 2027, by reading the code; the findings that
 hold are worked in. The behaviour after a restart still has to be proved by tests.
 
 Skymote works without any code, and everything about the agent can be changed in code. These are one product: the defaults are written with
@@ -47,7 +47,7 @@ There is one concept. A part is a Pi extension, or a function that makes one for
 
 ```ts
 type Part = PartExtension | ((session: PartSession) => PartExtension);
-type PartSession = { env; user; sessionId; store; loadSkill };     // made once per session object
+type PartSession = { env; user; store; loadSkill };     // made once per session object
 type PartExtension = Extension & { onRun?(); onIdle?(); onDelete?() };
 ```
 
@@ -55,7 +55,7 @@ type PartExtension = Extension & { onRun?(); onIdle?(); onDelete?() };
 - Pi already has prompt sections and a hook for the end of a script, so there are none of our own.
 - `onRun` is called when a run begins, and when one goes on after a restart. `onIdle` is called when it has ended, also after an error.
 - `onDelete` must be repeatable, and work in an object that has just started. If it throws, the session's data stays and the deletion is
-  tried again. A part that can afford to leave something behind catches its own errors, as `sandbox()` does, because machines clean up by
+  tried again, at the latest after a day. A part that can afford to leave something behind catches its own errors, as `sandbox()` does, because machines clean up by
   themselves.
 - The alarm and the deletion of the database stay with the session.
 
@@ -75,9 +75,11 @@ that all calls share one `Sandboxes` with its queue and its transactions.
   ```
 
 - **With `replay: "safe"` it runs again**, but only in the same release. If the code has changed meanwhile, it counts as interrupted, because new
-  code would get old arguments. `fn` keeps the release with the call, in Pi's `memo`.
-- **`id` is for other services**, as an idempotency key. It is a UUID kept in `memo`. Pi's own task ids begin at 2 in every session, so they
-  are not unique outside of it.
+  code would get old arguments.
+- **Every call has an `id`** such as `op-7m3kq9x2td`: short, without letters that look alike, so that a model can copy it. It stays the same when
+  the call is repeated. `run` can give it to another service as an idempotency key, and the error of an interrupted call names it, so the
+  agent can ask that service what became of the call. Pi's own task ids begin at 2 in every session, so they are not unique outside of it.
+- `fn` keeps the id and the release in Pi's `memo` before it starts. If they are there already, the call was interrupted.
 - **Every call has a deadline**, enforced with `withDeadline()`. Pi only passes the signal on.
 - **Long computing blocks the session.** Put it into another Worker and bind that.
 - **Names are checked when the session starts,** over all parts together. Two names that become the same in JavaScript, such as `a-b` and `a_b`,

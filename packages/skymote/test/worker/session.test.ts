@@ -86,6 +86,13 @@ for (const point of ["none", "marked", "sandboxes", "erased"]) test(`deletion le
   const end = await until("clean", async () => { const r = await raw("directory/x/retryNow"); return r.rows?.every((x: any) => x.id !== id) && r; }, 20_000); assert.ok(end.rows.every((x: any) => x.state === "active"));
   await sleep(1500); assert.deepEqual(await raw(`session/${id}/stored`), { tables: [], alarm: null });
 });
+test("a part follows the runs, and one that cannot be deleted yet keeps the data until the deletion is repeated", async () => {
+  const id = await start(`RUN\nawait tools.sandbox_create({ id: "a" }); await tools.sandbox_exec({ id: "a", command: "sleep 2" })`); await until("run", async () => (await raw(`session/${id}/part`)) === "ran"); await answer(id);
+  await until("idle", async () => (await raw(`session/${id}/part`)) === "idle"); await raw(`session/${id}/failAt`, "part");
+  await api("DELETE", `/sessions/${id}`); assert.equal((await api("GET", `/sessions/${id}`)).status, 404, "it is gone for the user");
+  assert.equal(await raw(`session/${id}/part`), "idle"); assert.equal((await raw(`session/${id}/calls`)).length, 2);
+  const end = await raw("directory/x/retryNow"); assert.ok(end.rows.every((x: any) => x.id !== id)); assert.deepEqual(await raw(`session/${id}/stored`), { tables: [], alarm: null });
+});
 test("an alarm that arrives after the deletion stores nothing", async () => {
   const id = await start("hi"); await answer(id); await api("DELETE", `/sessions/${id}`); await raw(`session/${id}/lateAlarm`);
   assert.deepEqual(await raw(`session/${id}/stored`), { tables: [], alarm: null });

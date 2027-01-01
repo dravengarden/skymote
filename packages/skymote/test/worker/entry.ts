@@ -10,6 +10,8 @@ import { Directory as RealDirectory } from "../../src/directory.ts";
 import { Treasury as RealTreasury } from "../../src/treasury.ts";
 import type { Env } from "../../src/env.ts";
 import { Session as RealSession, SESSION_LIMITS } from "../../src/session.ts";
+import type { Part } from "../../src/part.ts";
+import { sandbox } from "../../src/tools.ts";
 import worker from "../../src/index.ts";
 export { Box } from "../../src/index.ts";
 
@@ -27,7 +29,6 @@ const machine: SandboxProvider = { ...boxes,
 
 export class Session extends RealSession {
   protected override get limits() { return { ...SESSION_LIMITS, turns: 5, ...(this.ctx.id.name!.includes("~silent/") ? { signMs: 1500 } : {}) }; }
-  protected override get sandboxed() { return super.sandboxed && !this.ctx.id.name!.includes("~noSandbox/"); }
   /** As if it had been set while sessions were kept longer. */
   expiryIn(days: number) { this.ctx.storage.sql.exec("UPDATE cf_agents_jobs SET time = ? WHERE id = 'expire'", Date.now() + days * 86_400_000); }
   expiresIn() { return (Number(this.ctx.storage.sql.exec("SELECT time FROM cf_agents_jobs WHERE id = 'expire'").toArray()[0]!["time"]) - Date.now()) / 86_400_000; }
@@ -51,13 +52,17 @@ export class Session extends RealSession {
     }));
     return faux.provider;
   }
-  protected override pools(): Record<string, Pool> {
-    const provider: SandboxProvider = { ...machine, destroy: async (ref, signal) => {
-      if (crashOnDestroy === this.ctx.id.name) { crashOnDestroy = ""; this.ctx.abort("crash while sandboxes are destroyed"); }
+  protected override parts(): readonly Part[] {
+    const name = this.ctx.id.name!, provider: SandboxProvider = { ...machine, destroy: async (ref, signal) => {
+      if (crashOnDestroy === name) { crashOnDestroy = ""; this.ctx.abort("crash while sandboxes are destroyed"); }
       return machine.destroy(ref, signal);
     } };
-    return { memory: { provider, about: "test", max: 3 } };
+    const boxes = super.parts().length && !name.includes("~noSandbox/") ? [sandbox({ pools: () => ({ memory: { provider, about: "test", max: 3 } satisfies Pool }) })] : [];
+    return [...boxes, ({ store }) => ({ name: "test.part", onRun: () => store.kv.put("part", "ran"), onIdle: () => store.kv.put("part", "idle"), onDelete: async () => {
+      if (this.#fail === "part") { this.#fail = ""; throw new Error("this part is not ready to go"); }
+    } })];
   }
+  part() { return this.ctx.storage.kv.get("part") ?? null; }
   readonly #boot = crypto.randomUUID();
   boot() { return this.#boot; }
   // Failures on request. They are over after a restart.

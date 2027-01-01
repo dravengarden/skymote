@@ -59,7 +59,7 @@ A cylinder keeps data. `cloudflared` opens the tunnel from your side, so your se
 | Worker | The only entrance. Finds out who is asking, then passes the request on | [`worker.ts`](../packages/skymote/src/worker.ts) |
 | `Access` | One object. Machines, the hash of each token, and when it ends | [`access.ts`](../packages/skymote/src/access.ts) |
 | `Directory` | One object per user. The list of sessions and their active minutes. It alone deletes sessions | [`directory.ts`](../packages/skymote/src/directory.ts) |
-| `Session` | One object per conversation. Runs the loop ([Pi Durable](https://github.com/earendil-works/pi)), and checks and records each sandbox call | [`session.ts`](../packages/skymote/src/session.ts) |
+| `Session` | One object per conversation. Runs the loop ([Pi Durable](https://github.com/earendil-works/pi)) with its parts. One part is the sandboxes: it checks and records each call | [`session.ts`](../packages/skymote/src/session.ts) |
 | `Connection` | One object per WebSocket. Speaks the [Agent Client Protocol](https://agentclientprotocol.com) and knows nothing of the work | [`acp/`](../packages/skymote/src/acp/) |
 | `Treasury` | One object. Books what the model may cost before a request, and what it did cost after it | [`treasury.ts`](../packages/skymote/src/treasury.ts), [`meter.ts`](../packages/skymote/src/meter.ts) |
 | Script Worker | Runs the model's scripts. A Worker of its own, because a script that computes blocks its thread | [`script-worker`](../packages/script-worker/) |
@@ -204,7 +204,7 @@ The layers around a virtual machine and what remains risky: [one virtual machine
 | To | Start at |
 |---|---|
 | Add a place for sandboxes | [`provider.ts`](../packages/sandbox/src/provider.ts), then [`pools.ts`](../packages/skymote/src/pools.ts) |
-| Add a function for scripts | [`tools.ts`](../packages/skymote/src/tools.ts) |
+| Add a function for scripts | A part, see [`part.ts`](../packages/skymote/src/part.ts). The one for sandboxes is in [`tools.ts`](../packages/skymote/src/tools.ts) |
 | Change what the model is told | [`prompt.ts`](../packages/skymote/src/prompt.ts), or `instructions.md` of your deployment |
 | Change a limit | `LIMITS` in [`sandboxes.ts`](../packages/sandbox/src/sandboxes.ts), `SESSION_LIMITS` in [`session.ts`](../packages/skymote/src/session.ts), `Limits` in [`config.rs`](../runner/src/config.rs) |
 | Deploy | `skymote apply`, see [deploy](deploy.md) |

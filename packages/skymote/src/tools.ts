@@ -1,8 +1,11 @@
 import { arr, int, obj, opt, str, type Static } from "@earendil-works/pi-schema";
 import { renderToolSample } from "@earendil-works/pi-codemode/declarations";
 import type { Context } from "@earendil-works/chord/context";
-import type { Extension, ToolExecutionApi, ToolRegistration } from "@earendil-works/pi-durable";
-import type { CallId, Sandboxes } from "@skymote/sandbox";
+import { hook, ToolTask, type ToolExecutionApi, type ToolRegistration } from "@earendil-works/pi-durable";
+import { Sandboxes, withDeadline, type CallId, type Pool } from "@skymote/sandbox";
+import type { Env } from "./env.ts";
+import type { PartExtension, PartSession } from "./part.ts";
+import { poolsOf } from "./pools.ts";
 
 const ID = str({ description: "sandbox id" });
 const PATH = str({ description: "relative path" });
@@ -21,10 +24,12 @@ function scriptTool<P extends object>(name: string, description: string, paramet
   };
 }
 
-/** The files of a skill, without its SKILL.md. */
-export type LoadSkill = (name: string, signal: AbortSignal) => Promise<{ path: string; data: Uint8Array }[]>;
+export const SANDBOX_PART = "skymote.sandbox";
+const DESTROY_MS = 30_000;
 
-export function sandboxExtension(boxes: Sandboxes, loadSkill: LoadSkill): Extension {
+/** Sandboxes as a part like any other: the session knows nothing about them. */
+export const sandbox = ({ pools = poolsOf }: { pools?: (env: Env) => Record<string, Pool> } = {}) => ({ env, user, store, loadSkill }: PartSession): PartExtension => {
+  const boxes = new Sandboxes({ store, pools: pools(env), principal: user });
   const status = { type: "string", enum: ["available", "unavailable", "unknown"] };
   const tools = [
     scriptTool("sandbox_create", "Create a sandbox, or return it if it exists.", obj({ id: str({ description: "your name for it: a-z, 0-9, -" }), from: opt(str({ description: "pool; default: the first one of sandbox_list()" })) }),
@@ -43,8 +48,14 @@ export function sandboxExtension(boxes: Sandboxes, loadSkill: LoadSkill): Extens
   ];
   const types = tools.map((t) => renderToolSample({ name: t.name, description: t.description, inputSchema: t.parameters, outputSchema: t.structuredOutputSchema as Record<string, unknown> })).join("\n");
   return {
-    name: "skymote.sandbox", tools,
+    name: SANDBOX_PART, tools,
     namespace: { name: "sandbox", description: "Files and commands. Its functions are described in sandbox_functions." },
     sections: [{ key: "sandbox_functions", render: () => types }],
+    hooks: [hook(ToolTask, { afterTool: async (call, _result, api) => { if (call.name === "codemode" && !call.parent) await boxes.endScript(String(api.taskId)); return undefined; } })],
+    onRun: () => boxes.prepare(), // the model needs longer than the connection
+    onIdle: () => boxes.release(),
+    // What cannot be destroyed does not prevent the deletion: machines remove sandboxes nobody uses by themselves.
+    onDelete: () => withDeadline(DESTROY_MS, undefined, "sandboxes", async () => { const left = await boxes.destroyAll(); if (left.length) console.error("erase: sandboxes left to their machine", left.length); })
+      .catch((error) => console.error("erase: sandboxes", error)),
   };
-}
+};

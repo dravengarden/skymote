@@ -22,7 +22,7 @@ export default defineAgent({
 ```
 
 A script of the model calls `tools.shop__orders({ day })`. Without `sandbox()` in the list, the agent has no sandboxes.
-[`examples/weather`](../examples/weather/agent.ts) is a whole agent without any.
+[`examples/weather`](../examples/weather/agent.ts) and [`examples/notes`](../examples/notes/agent.ts) are whole agents without any.
 
 | Field | If you leave it out | |
 |---|---|---|
@@ -56,6 +56,36 @@ shown is exactly what it deploys.
 
 If only the Worker that runs the scripts fails, the whole script ends with an error.
 
+## Databases, other Workers and keys
+
+`skymote.jsonc` says what the functions can use. They find it in `env`:
+
+```jsonc
+"bindings": {
+  "DB": { "d1": "<id of the database>" },
+  "CACHE": { "kv": "<id of the namespace>" },
+  "FILES": { "r2": "<name of the bucket>" },
+  "SHOP": { "worker": "<name of the Worker>", "entrypoint": "Orders" }   // `entrypoint` is optional
+},
+"secrets": ["SHOP_KEY"]                                                  // only names
+```
+
+```ts
+run: async ({ day }, { env, signal }) => (await fetch(`https://shop.example/orders?day=${day}`, { signal, headers: { authorization: `Bearer ${env["SHOP_KEY"]}` } })).json()
+```
+
+```bash
+skymote secrets set SHOP_KEY -C my-skymote < key.txt   # after the first `apply`; a later one keeps the value
+skymote secrets -C my-skymote                          # which are set; never the values
+```
+
+- `apply` does not create databases, namespaces or buckets, and never deletes them. It says which secrets have no value.
+- Never write a key into `agent.ts`: it would be in the program.
+- A script never sees `env`. But what a function returns goes to the model, so do not return a key, nor an error that contains one.
+- [`examples/notes`](../examples/notes/agent.ts) keeps notes in D1. Its `add` can be repeated, because the `id` of the call is the key of the row.
+
+A model outside Workers AI needs no code, only [a few lines in `skymote.jsonc`](deploy.md#another-provider).
+
 ## Parts
 
 `functions()` makes a part, and so does `sandbox()`. A part is an extension of [Pi](https://github.com/earendil-works/pi), or a function that makes
@@ -79,15 +109,9 @@ raises the output limit of a model request makes the reservation too low; the bu
 
 Extensions of Pi are accepted by the interface, but so far only our own have been tested.
 
-## Planned
+## Later
 
-- `bindings` and `secrets` in `skymote.jsonc`, for D1, KV, R2, other Workers and keys. Until then a function reaches only what needs no key. Do not write
-  keys into `agent.ts`: they would be in the program.
-- `model` in `agent.ts`: another provider, always together with its price, which gets `cacheWrite` and may be 0. An existing session takes it
-  over before its next run. All requests go through the meter.
-- Tools that the model sees next to `codemode`. They need a life cycle of their own, because everything today assumes that a script calls.
-
-There is no switch to turn budgets off. Set a high one.
+Tools that the model sees next to `codemode`. They need a life cycle of their own, because everything today assumes that a script calls.
 
 ## Fixed
 

@@ -25,6 +25,8 @@ export interface Env {
   /** One object per container, see `box.ts`. It has one only if a pool of `SANDBOXES` needs them. */
   readonly BOX: DurableObjectNamespace<Box>;
   readonly MODEL: string;
+  /** Where `MODEL` is, if it is not on Workers AI. */
+  readonly PROVIDER?: import("./provider-setting.ts").ProviderSetting;
   /** What `MODEL` costs, and how much may be spent. See `budget.ts`; without valid values nothing is sent to the model. */
   readonly PRICE: Price;
   readonly BUDGETS: Budget[];

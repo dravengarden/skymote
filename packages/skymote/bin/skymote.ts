@@ -48,6 +48,10 @@ const COMMANDS: Record<string, { args: string; min: number; max: number; options
   login: { args: "", min: 0, max: 0, options: ["url"], about: "store the token that comes from stdin on this machine" },
   apply: { args: "<directory>", min: 1, max: 1, options: ["dry-run", "plan", "yes", "allow-access-change"], about: "deploy what the directory says, after showing it",
     more: "For programs: run it with --dry-run --json, show the changes to the owner, then use --plan with the id from there.\nIt is refused if anything has changed meanwhile." },
+  secrets: { args: "", min: 0, max: 0, options: ["directory"], about: "the secrets a deployment needs, and which have a value" },
+  "secrets set": { args: "<name>", min: 1, max: 1, options: ["directory"], about: "give a secret the value that comes from stdin",
+    more: "Needs the login of Wrangler. The name has to be in `secrets` of skymote.jsonc. The value is never shown.\nFrom a file:  skymote secrets set SHOP_KEY < key.txt" },
+  "secrets rm": { args: "<name>", min: 1, max: 1, options: ["directory", "yes"], about: "delete the value of a secret" },
   help: { args: "[command]", min: 0, max: 2, options: [], about: "this" },
 };
 const EXITS = { 0: "done", 1: "failed", 2: "wrong use", 3: "a confirmation is needed; nothing was changed", 4: "no access", 5: "still working; the time was over" };
@@ -193,9 +197,9 @@ async function chat(resume: string[]) {
 /** What Wrangler can do, with the source this command belongs to. Loaded only here, so that the other commands start without it. */
 async function deployment() {
   if (STANDALONE) throw new Problem("needs_source", "This needs the source of Skymote, which the downloaded program does not have", { hint: "See https://github.com/dravengarden/skymote/blob/main/docs/deploy.md#the-command" });
-  const [{ apply }, { Wrangler }, { readDirectory }, { addMachine }] = await Promise.all([import("../src/apply/apply.ts"), import("../src/apply/cloud.ts"), import("../src/apply/directory.ts"), import("../src/apply/enroll.ts")]);
+  const [{ apply }, { Wrangler }, { readDirectory, RESERVED }, { addMachine }] = await Promise.all([import("../src/apply/apply.ts"), import("../src/apply/cloud.ts"), import("../src/apply/directory.ts"), import("../src/apply/enroll.ts")]);
   const root = path.resolve(import.meta.dirname, "../../..");
-  return { apply, readDirectory, addMachine, root, wrangler: (profile: string | undefined) => new Wrangler(root, profile) };
+  return { apply, readDirectory, RESERVED, addMachine, root, wrangler: (profile: string | undefined) => new Wrangler(root, profile) };
 }
 
 /** Does it, and returns what a program gets. People have been told by then. */
@@ -255,6 +259,24 @@ async function run(command: string, arg: string): Promise<unknown> {
       const s = await api<{ machine: string; expiresAt: number }>("GET", "/status", undefined, { url, token });
       store(token, url); say(`This machine is ${s.machine} until ${date(s.expiresAt)}.`);
       return { name: s.machine, url, expiresAt: s.expiresAt, saved: true };
+    }
+    case "secrets": case "secrets set": case "secrets rm": {
+      const { readDirectory, wrangler, RESERVED } = await deployment(), { settings } = readDirectory(values.directory ?? "."), cloud = wrangler(settings.cloudflare.profile), worker = settings.name, names = settings.secrets ?? [];
+      // Wrangler would create a Worker without a program.
+      if (!await cloud.live(worker)) throw new Problem("not_deployed", `${worker} is not deployed yet`, { hint: "Run `skymote apply` first" });
+      if (command === "secrets") {
+        const set = await cloud.secrets(worker), secrets = names.map((name) => ({ name, set: set.includes(name) }));
+        say(secrets.map((s) => `${s.set ? "set    " : "missing"}  ${s.name}`).join("\n") || "skymote.jsonc names no secrets."); return { secrets };
+      }
+      if (command === "secrets rm") {
+        if (RESERVED.has(arg) || arg.startsWith("ENROLL_")) throw usage(`${arg} belongs to Skymote`);
+        if (!(await cloud.secrets(worker)).includes(arg)) throw new Problem("not_found", `${worker} has no secret ${arg}`);
+        await sure(`Delete the value of ${arg}?`); await cloud.removeSecret(worker, arg); say(`${arg} has no value any more.`); return { name: arg, set: false };
+      }
+      if (!names.includes(arg)) throw usage(`${arg} is not in \`secrets\` of skymote.jsonc`, names.length ? `It has ${names.join(", ")}` : "Add it there first, and deploy");
+      if (process.stdin.isTTY) note("Paste the value, then press Enter and Ctrl-D.");
+      const value = await stdin(); if (!value) throw usage("Nothing came from stdin");
+      await cloud.putSecret(worker, arg, value); say(`${arg} has a value.`); return { name: arg, set: true };
     }
     case "apply": {
       const { apply, root, wrangler } = await deployment();

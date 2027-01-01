@@ -6,7 +6,7 @@ const KEEP_HOURS = 365 * 24;
 /** At most `usd` in any stretch of `window` ("24h", "7d"). */
 export type Budget = { readonly window: string; readonly usd: number };
 /** Dollars per million tokens. */
-export type Price = { readonly input: number; readonly cached: number; readonly output: number };
+export type Price = { readonly input: number; readonly cached: number; readonly output: number; /** For input that is written to the cache. Without it, as `input`. */ readonly cacheWrite?: number };
 export type Use = { readonly window: string; readonly usd: number; readonly used: number };
 /** `hour` says where the reservation is recorded, for `settle`. */
 export type Reservation = { readonly hour: number; readonly figures?: Figures } | Refused;
@@ -42,7 +42,7 @@ export function checkBudgets(value: unknown): (Budget & { hours: number })[] {
 }
 export function checkPrice(value: unknown): Price {
   const p = value as Price | undefined;
-  if (![p?.input, p?.cached, p?.output].every((n) => typeof n === "number" && n > 0 && n < 1e4)) throw new Error("PRICE needs input, cached and output in dollars per million tokens");
+  if (![p?.input, p?.cached, p?.output, p?.cacheWrite ?? 0].every((n) => typeof n === "number" && n >= 0 && n < 1e4)) throw new Error("PRICE needs input, cached and output in dollars per million tokens");
   return p!;
 }
 

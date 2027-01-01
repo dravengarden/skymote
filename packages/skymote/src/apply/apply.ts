@@ -17,6 +17,8 @@ export interface Outcome {
   readonly name: string; /** The login of Wrangler, and with it the account. */ readonly profile: string | null; readonly release: string; readonly previous: string | null;
   /** Names exactly these changes of exactly this live version. */
   readonly plan: string; readonly changes: readonly Change[];
+  /** Secrets that the settings name and that have no value yet. */
+  readonly missingSecrets: readonly string[];
   readonly url?: string; readonly removed?: string;
   /** Until then the old version, or for a new Worker an error of Cloudflare, may still answer here and there. */
   readonly settlesInSeconds?: number;
@@ -32,13 +34,16 @@ export function workers(root: string, { settings, agent }: Directory): { main: W
     const { $schema: _, ...config } = read(path.join(root, "packages", name, "wrangler.jsonc"));
     return { ...config, main: path.join(root, "packages", name, String(config["main"])) } as Record<string, unknown>;
   };
-  const { model, budgets, access, name } = settings, pools = settings.sandboxes || [], runners = pools.flatMap((p) => ("vpcService" in p ? [{ ...p, ...bindingsOf(p.name) }] : []));
+  const { model, budgets, access, name } = settings, pools = settings.sandboxes || [], own = Object.entries(settings.bindings ?? {}), runners = pools.flatMap((p) => ("vpcService" in p ? [{ ...p, ...bindingsOf(p.name) }] : []));
   const places = pools.map((p): PoolSetting => { if (!("vpcService" in p)) return p; const { vpcService: _, audience: _a, ...rest } = p; return { ...rest, runner: true }; });
   return {
     script: { ...load("script-worker"), name: `${name}-script` },
     main: { ...load("skymote"), name,
-      vars: { SANDBOXES: places.length ? places : "off", ...(settings.sessions && { KEEP_DAYS: settings.sessions.keepDays }), ...(settings.hostTools && { HOST_TOOLS: settings.hostTools }), OWNER: access.users[0]!.name, MODEL: model.id, PRICE: model.price, BUDGETS: budgets, TOKEN_DAYS: access.tokenDays, ...(access.hosts ? { HOSTS: access.hosts } : {}) },
-      r2_buckets: [{ binding: "SKILLS", bucket_name: `${name}-skills` }],
+      vars: { SANDBOXES: places.length ? places : "off", ...(settings.sessions && { KEEP_DAYS: settings.sessions.keepDays }), ...(settings.hostTools && { HOST_TOOLS: settings.hostTools }), OWNER: access.users[0]!.name, MODEL: model.id, PRICE: model.price, ...(model.provider && { PROVIDER: model.provider }), BUDGETS: budgets, TOKEN_DAYS: access.tokenDays, ...(access.hosts ? { HOSTS: access.hosts } : {}) },
+      r2_buckets: [{ binding: "SKILLS", bucket_name: `${name}-skills` }, ...own.flatMap(([binding, b]) => ("r2" in b ? [{ binding, bucket_name: b.r2 }] : []))],
+      d1_databases: own.flatMap(([binding, b]) => ("d1" in b ? [{ binding, database_id: b.d1 }] : [])),
+      kv_namespaces: own.flatMap(([binding, b]) => ("kv" in b ? [{ binding, id: b.kv }] : [])),
+      services: own.flatMap(([binding, b]) => ("worker" in b ? [{ binding, service: b.worker, ...(b.entrypoint ? { entrypoint: b.entrypoint } : {}) }] : [])),
       // Only this Worker's identity is accepted by the runner at the other end.
       ...(runners.length ? { vpc_services: runners.map((r) => ({ binding: r.service, service_id: r.vpcService })), oidc_tokens: runners.map((r) => ({ binding: r.token, audience: r.audience })) } : {}),
       ...(pools.some((p) => "container" in p) ? { containers: [{ class_name: "Box", scheduling_policy: "durable_object" }] } : {}),
@@ -66,6 +71,9 @@ function expected(config: WorkerConfig): Map<string, string> {
   for (const [name, value] of Object.entries(config["vars"] as object)) add(name, typeof value === "string" ? "plain_text" : "json", value);
   for (const b of (config["durable_objects"] as { bindings: Record<string, string>[] }).bindings) add(b["name"]!, "durable_object_namespace", [b["class_name"], b["script_name"] ?? null]);
   for (const b of list("r2_buckets")) add(b["binding"]!, "r2_bucket", b["bucket_name"]);
+  for (const b of list("d1_databases")) add(b["binding"]!, "d1", b["database_id"]);
+  for (const b of list("kv_namespaces")) add(b["binding"]!, "kv_namespace", b["id"]);
+  for (const b of list("services")) add(b["binding"]!, "service", b["entrypoint"] ? [b["service"], b["entrypoint"]] : b["service"]);
   for (const b of list("vpc_services")) add(b["binding"]!, "vpc_service", b["service_id"]);
   for (const b of list("oidc_tokens")) add(b["binding"]!, "oidc_token", b["audience"]);
   add((config["ai"] as { binding: string }).binding, "ai", null);
@@ -78,6 +86,9 @@ function present({ bindings }: Live): Map<string, string> {
       case "json": return b["json"];
       case "durable_object_namespace": return [b["class_name"], b["script_name"] ?? null];
       case "r2_bucket": return b["bucket_name"];
+      case "d1": return b["database_id"] ?? b["id"];
+      case "kv_namespace": return b["namespace_id"];
+      case "service": return b["entrypoint"] ? [b["service"], b["entrypoint"]] : b["service"];
       case "vpc_service": return b["service_id"];
       case "oidc_token": return b["audience"];
       case "ai": return null;
@@ -121,7 +132,7 @@ export async function apply(at: string, root: string, connect: (directory: Direc
   const [live, built, builtScript] = await Promise.all([cloud.live(name), cloud.build(configs.main, directory.agent === undefined ? [] : [path.dirname(directory.agent)]), cloud.build(configs.script)]);
   if (live) checkMigrations(configs.main, live);
   // The configuration belongs to the program: other limits are another version. What a directory sets is compared by itself.
-  const versionOf = ({ main: _, name: _n, vars: _v, define: _d, alias: _a, ...config }: WorkerConfig, code: string) => sha256(canonical({ code, config }));
+  const versionOf = ({ main: _, name: _n, vars: _v, define: _d, alias: _a, r2_buckets: _r, d1_databases: _d1, kv_namespaces: _k, services: _s, ...config }: WorkerConfig, code: string) => sha256(canonical({ code, config }));
   const program = versionOf(configs.main, built.digest), programScript = versionOf(configs.script, builtScript.digest);
   // A script cannot go on in another version of its Worker, so another version is another Worker.
   const script = `${name}-script-${programScript.slice(0, 8)}`;
@@ -143,7 +154,9 @@ export async function apply(at: string, root: string, connect: (directory: Direc
     ...(before?.instructions === manifest.instructions ? [] : before || directory.instructions ? [{ what: "instructions.md", access: false, from: true, to: true }] : []),
     ...(before?.worker === program ? [] : [{ what: live && !before ? "the program (what is deployed is not known)" : "the program", access: false, ...(live ? { from: true } : {}), to: true }]),
   ];
-  const plan = sha256(canonical({ profile: settings.cloudflare.profile ?? null, live: live?.id ?? null, release, changes })).slice(0, 12), outcome = { name, profile: settings.cloudflare.profile ?? null, release, previous: running ?? null, plan, changes };
+  const has = new Set(live?.bindings.filter((b) => b.type === "secret_text").map((b) => b.name)), missingSecrets = (settings.secrets ?? []).filter((name) => !has.has(name));
+  const plan = sha256(canonical({ profile: settings.cloudflare.profile ?? null, live: live?.id ?? null, release, changes })).slice(0, 12), outcome = { name, profile: settings.cloudflare.profile ?? null, release, previous: running ?? null, plan, changes, missingSecrets };
+  if (missingSecrets.length) terminal.say(`Without a value${live ? "" : " until they are set after the deployment"}: ${missingSecrets.join(", ")}. Use \`skymote secrets set <name> -C ${at}\`.\n`);
   if (live && running === release && changes.length === 0) { terminal.say(`${name} is up to date (release ${release}).`); return { status: "nothing", ...outcome }; }
 
   const access = changes.filter((c) => c.access), others = changes.filter((c) => !c.access), lines = (list: Change[]) => list.map(line).join("\n");

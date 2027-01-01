@@ -25,6 +25,7 @@ import { metered, mostOf } from "./meter.ts";
 import { checkParts, partsFor, tell, type Part, type PartExtension } from "./part.ts";
 import { INSTRUCTIONS, roleOf, skillsSection } from "./prompt.ts";
 import { limitScript } from "./script-options.ts";
+import { PROVIDER_ID, providerOf } from "./provider.ts";
 import { DIRECTORY_LIMITS, keepMs } from "./sessions.ts";
 import { isHosted } from "./host.ts";
 import { treasuryOf } from "./treasury.ts";
@@ -120,9 +121,12 @@ export class Session extends DurableObject<Env> {
     deliver: (client, updates) => this.env.CONNECTION.getByName(client).deliver(this.#id(), updates), drop: (client) => this.env.CONNECTION.getByName(client).drop() }, this.ctx.storage.kv);
 
   // What a deployment or a test can replace.
-  protected model(): PiModel { return this.#workersAI()(this.env.MODEL as never); }
+  protected model(): PiModel { return this.env.PROVIDER ? { provider: PROVIDER_ID, id: this.env.MODEL } : this.#workersAI()(this.env.MODEL as never); }
   /** The only provider. The session puts the meter around it. */
-  protected provider(): Provider { return this.#workersAI().provider; }
+  protected provider(): Provider {
+    const { PROVIDER: setting, MODEL } = this.env;
+    return setting ? providerOf(setting, MODEL, () => (this.env as unknown as Record<string, string | undefined>)[setting.secret]) : this.#workersAI().provider;
+  }
   protected skillSources(): SkillSource[] { return [r2(this.env.SKILLS, this.env.RELEASE === undefined ? {} : { prefix: `releases/${this.env.RELEASE}/skills/` })]; }
   /** What the agent can do, apart from running scripts. */
   protected parts(): readonly Part[] { return this.agent.parts ?? [sandbox()]; }
@@ -167,6 +171,7 @@ export class Session extends DurableObject<Env> {
       kv.put("begun", true);
       await this.tell([{ sessionUpdate: "session_info_update", title: named.title, updatedAt: new Date(named.updatedAt).toISOString() }]);
     }
+    await this.#useModel();
     const newest = await this.#newestEntry(); // read first: a quick run is over before anyone could watch it
     // Before Pi has the prompt, because Pi continues by itself after a crash, and then somebody has to accompany it.
     // Accounting can still be finishing after Pi has cancelled the previous run.
@@ -186,6 +191,14 @@ export class Session extends DurableObject<Env> {
     } catch (error) { void this.#rest(); throw error; }
     this.#follow(newest);
     return { operationId: receipt.operationId, ...(bytes > this.limits.warnBytes ? { warning: "This session is large. Start a new one soon." } : {}) };
+  }
+
+  /** A conversation remembers its model, which another release may have replaced. */
+  async #useModel() {
+    const kv = this.ctx.storage.kv, { provider, id } = this.model(), name = `${provider} ${id}`, session = this.harness.session();
+    if (kv.get("model") === name || await session.busy()) return;
+    await session.setModel({ provider, id });
+    kv.put("model", name);
   }
 
   #fits(text: string) { return text.trim() !== "" && text.length <= this.limits.promptChars; }

@@ -40,9 +40,9 @@ test("a set of functions is made for a session", () => {
   const made = (functions("shop", "Orders.", one) as (s: PartSession) => ReturnType<typeof Object>)({ env: {} } as PartSession);
   assert.deepEqual(made.namespace, { name: "shop", description: "Orders." }); assert.equal(made.tools[0].name, "shop__one"); assert.deepEqual(made.tools[0].callers, ["tools"]);
 });
-test("sandbox() does nothing in a deployment without a place for them, and the example is a whole directory", () => {
+test("sandbox() does nothing in a deployment without a place for them, and the examples are whole directories", () => {
   const made = sandbox()({ env: { SANDBOXES: "off" } } as never as PartSession); assert.equal(made.tools, undefined); assert.notEqual(made.name, SANDBOX_PART);
-  assert.match(readDirectory(path.join(root, "examples/weather")).agent!, /examples\/weather\/agent\.ts$/);
+  for (const name of ["weather", "notes"]) assert.equal(readDirectory(path.join(root, "examples", name)).agent, path.join(root, "examples", name, "agent.ts"));
 });
 test("agent.ts is bundled from anywhere with its packages, always as the same program", async () => {
   const at = (name: string) => {

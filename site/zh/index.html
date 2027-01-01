@@ -150,9 +150,9 @@ return await Promise.all(ids.map(id =&gt;
     <p class="intro">不写代码就能用。下面每一项都是可选的。</p>
     <dl class="cases">
       <div><dt>说明和 skill</dt><dd>告诉它该怎么做事，把你的做法写下来。</dd></div>
-      <div><dt>模型</dt><dd>Workers AI 上能调用工具的模型都可以选。</dd></div>
+      <div><dt>模型</dt><dd>Workers AI 上能调用工具的模型都可以选，也可以用自己的 key 接别家的模型。</dd></div>
       <div><dt>沙箱</dt><dd>放在 Cloudflare、放在你的服务器，或者不要。沙箱只是一组函数，没有它，脚本照样能计算。</dd></div>
-      <div><dt>你自己的 agent</dt><dd>用 TypeScript 写你的 agent，角色和函数都由你来定。<a href="https://github.com/dravengarden/skymote/blob/main/docs/custom-agents.md">做法（英文）</a></dd></div>
+      <div><dt>你自己的 agent</dt><dd>用 TypeScript 写你的 agent，角色、函数、数据库和密钥都由你来定。<a href="https://github.com/dravengarden/skymote/blob/main/docs/custom-agents.md">做法（英文）</a></dd></div>
     </dl>
   </div>
 </section>
@@ -291,7 +291,7 @@ skymote    # or talk to it</code></pre></li>
 
 <footer class="ground">
   <div class="wrap">
-    <p>Skymote 还很年轻，以 Apache 2.0 许可开源。目前每个部署只有一个用户，只能用 Workers AI 上的模型，也没有网页界面。</p>
+    <p>Skymote 还很年轻，以 Apache 2.0 许可开源。目前每个部署只有一个用户，也没有网页界面。</p>
     <p><a href="https://github.com/dravengarden/skymote">GitHub</a> <a href="https://github.com/dravengarden/skymote#documentation">文档（英文）</a> <a href="https://github.com/dravengarden/skymote/blob/main/docs/architecture.md">架构</a> <a href="https://github.com/dravengarden/skymote/blob/main/docs/design.md">设计（英文）</a> <a href="https://github.com/earendil-works/pi">基于 Pi Durable</a></p>
   </div>
 </footer>

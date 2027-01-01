@@ -1,0 +1,8 @@
+// An agent that remembers, in a D1 database. Create one with `wrangler d1 create notes`, and put its id below.
+{
+  "name": "skymote-notes",
+  "model": { "id": "@cf/deepseek-ai/deepseek-v4.1-flash-1214", "price": { "input": 0.3, "cached": 0.006, "output": 1.2 } },   // dollars per million tokens; check the current price
+  "budgets": [{ "window": "7d", "usd": 1 }],
+  "bindings": { "DB": { "d1": "00000000-0000-0000-0000-000000000000" } },
+  "access": { "users": [{ "name": "me" }] }
+}

@@ -26,7 +26,7 @@ test("a settled reservation counts what was used, an unsettled one all of it", (
 });
 test("wrong settings throw", () => {
   for (const b of [undefined, [], "x", [null], [{ window: "1w", usd: 1 }], [{ window: "0d", usd: 1 }], [{ window: "999d", usd: 1 }], [{ window: "1d" }], [{ window: "1d", usd: "5" }], [{ window: "1d", usd: NaN }], [{ window: "1d", usd: -1 }]]) { assert.throws(() => checkBudgets(b), JSON.stringify(b)); assert.throws(() => setup(b ?? null).s.reserve(1)); }
-  for (const p of [undefined, {}, { ...PRICE, output: 0 }, { ...PRICE, input: "1" }]) assert.throws(() => checkPrice(p)); assert.throws(() => setup().s.reserve(NaN));
+  for (const p of [undefined, {}, { ...PRICE, output: -1 }, { ...PRICE, input: "1" }]) assert.throws(() => checkPrice(p)); assert.throws(() => setup().s.reserve(NaN));
 });
 
 const usage = (input: number, cacheRead: number, output: number) => ({ input, cacheRead, output, cacheWrite: 0, totalTokens: input + cacheRead + output, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });

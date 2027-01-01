@@ -150,9 +150,9 @@ return await Promise.all(ids.map(id =&gt;
     <p class="intro">It works without writing any code. Everything below is optional.</p>
     <dl class="cases">
       <div><dt>Instructions and skills</dt><dd>Tell it how to behave, and write down how you want things done.</dd></div>
-      <div><dt>Model</dt><dd>Take any model on Workers AI that can call tools.</dd></div>
+      <div><dt>Model</dt><dd>Take any model on Workers AI that can call tools, or use another provider with your own key.</dd></div>
       <div><dt>Sandboxes</dt><dd>On Cloudflare, on your servers, or none. They are a set of functions, and without them it still calculates in scripts.</dd></div>
-      <div><dt>Your own agent</dt><dd>Write the agent in TypeScript, with its role and the functions you choose. <a href="https://github.com/dravengarden/skymote/blob/main/docs/custom-agents.md">How to</a></dd></div>
+      <div><dt>Your own agent</dt><dd>Write the agent in TypeScript, with its role, functions, databases and keys. <a href="https://github.com/dravengarden/skymote/blob/main/docs/custom-agents.md">How to</a></dd></div>
     </dl>
   </div>
 </section>
@@ -291,7 +291,7 @@ skymote    # or talk to it</code></pre></li>
 
 <footer class="ground">
   <div class="wrap">
-    <p>Skymote is young, and open source under Apache 2.0. Today it has one user per deployment, uses models from Workers AI, and has no web interface.</p>
+    <p>Skymote is young, and open source under Apache 2.0. Today it has one user per deployment, and has no web interface.</p>
     <p><a href="https://github.com/dravengarden/skymote">GitHub</a> <a href="https://github.com/dravengarden/skymote#documentation">Documentation</a> <a href="https://github.com/dravengarden/skymote/blob/main/docs/architecture.md">Architecture</a> <a href="https://github.com/dravengarden/skymote/blob/main/docs/design.md">Design</a> <a href="https://github.com/earendil-works/pi">Built on Pi Durable</a></p>
   </div>
 </footer>

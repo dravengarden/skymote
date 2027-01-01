@@ -40,17 +40,20 @@ export class Session extends RealSession {
   /** As if it had been set while sessions were kept longer. */
   expiryIn(days: number) { this.ctx.storage.sql.exec("UPDATE cf_agents_jobs SET time = ? WHERE id = 'expire'", Date.now() + days * 86_400_000); }
   expiresIn() { return (Number(this.ctx.storage.sql.exec("SELECT time FROM cf_agents_jobs WHERE id = 'expire'").toArray()[0]!["time"]) - Date.now()) / 86_400_000; }
-  protected override model() { return { provider: "faux", id: "scripted" }; }
+  /** As if another release had another model. */
+  nextModel(id: string) { this.ctx.storage.kv.put("testModel", id); }
+  protected override model() { return { provider: "faux", id: this.ctx.storage.kv.get<string>("testModel") ?? "scripted" }; }
   protected override provider(): Provider {
-    const faux = fauxProvider({ provider: "faux", models: [{ id: "scripted" }] });
+    const faux = fauxProvider({ provider: "faux", models: [{ id: "scripted" }, { id: "newer" }] });
     // "RUN\n<code>" calls the tool once and answers with its result; "LOOP" calls it for ever; "TOOLS" lists what is offered, "PROMPT" the system prompt.
-    faux.setResponses(Array.from({ length: 2000 }, () => (context) => {
+    faux.setResponses(Array.from({ length: 2000 }, () => (context, _options, _state, model) => {
       const messages = context.messages, last = messages.findLast((m) => m.role === "user" || m.role === "toolResult")!, user = messages.findLast((m) => m.role === "user")!;
       const read = (m: typeof last) => typeof m.content === "string" ? m.content : m.content.map((b) => b.type === "text" ? b.text : "").join("");
       const call = (code: string) => fauxAssistantMessage([fauxToolCall("codemode", { code })], { stopReason: "toolUse" });
       if (last.role === "user" && /summar/i.test(read(last)) && !read(last).startsWith("RUN")) return fauxAssistantMessage([fauxText("SHORT VERSION")]);
       if (read(last).startsWith("CONTEXT")) return fauxAssistantMessage([fauxText(JSON.stringify({ chars: messages.reduce((n, m) => n + JSON.stringify(m.content).length, 0), short: messages.some((m) => JSON.stringify(m.content).includes("SHORT VERSION")), first: messages.some((m) => JSON.stringify(m.content).includes("FIRST")), tools: messages.flatMap((m) => "toolsAdded" in m ? (m.toolsAdded ?? []).map((t) => t.name) : []) }))]);
       if (read(last) === "FAIL") return fauxAssistantMessage([], { stopReason: "error", errorMessage: "the model is gone" });
+      if (read(last) === "MODEL") return fauxAssistantMessage([fauxText(model.id)]);
       if (read(last) === "THINK") return fauxAssistantMessage([fauxThinking("hmm"), fauxText("thought")]);
       if (read(user) === "LOOP") return call("return 1");
       if (read(last) === "PROMPT") return fauxAssistantMessage([fauxText(messages.filter((m) => m.role === "system").map((m) => JSON.stringify(m)).join("\n"))]);

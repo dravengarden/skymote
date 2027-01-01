@@ -1,5 +1,5 @@
-import assert from "node:assert/strict"; import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"; import { tmpdir } from "node:os"; import path from "node:path"; import { after, test } from "node:test";
-import { apply, type Options } from "../src/apply/apply.ts"; import type { Cloud, Live, Program, WorkerConfig } from "../src/apply/cloud.ts"; import { canonical, parseJsonc, readDirectory, sha256 } from "../src/apply/directory.ts";
+import assert from "node:assert/strict"; import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"; import { tmpdir } from "node:os"; import path from "node:path"; import { after, test } from "node:test";
+import { apply, type Options } from "../src/apply/apply.ts"; import type { Cloud, Live, Program, WorkerConfig } from "../src/apply/cloud.ts"; import { canonical, parseJsonc, readDirectory, RESERVED, sha256 } from "../src/apply/directory.ts";
 
 const root = path.resolve(import.meta.dirname, "../../.."), base = mkdtempSync(path.join(process.env["TMPDIR"] ?? tmpdir(), "skymote-apply-test-"));
 after(() => rmSync(base, { recursive: true, force: true }));
@@ -13,6 +13,9 @@ function directory(files: Record<string, string> = {}, settings: object = {}) {
   return at;
 }
 
+const others = (config: WorkerConfig) => { const list = (key: string) => (config[key] ?? []) as Record<string, string>[]; return [
+  ...list("d1_databases").map((b) => ({ name: b["binding"]!, type: "d1", database_id: b["database_id"] })), ...list("kv_namespaces").map((b) => ({ name: b["binding"]!, type: "kv_namespace", namespace_id: b["id"] })),
+  ...list("services").map((b) => ({ name: b["binding"]!, type: "service", service: b["service"], ...(b["entrypoint"] ? { entrypoint: b["entrypoint"] } : {}) }))]; };
 /** Cloudflare in memory. It fails before the change number `failAt`. */
 class Fake implements Cloud {
   workers = new Map<string, { live: Live }>(); buckets = new Map<string, Map<string, string>>(); log: string[] = [];
@@ -36,7 +39,7 @@ class Fake implements Cloud {
     const vars = Object.entries((config["vars"] ?? {}) as object).map(([name, v]) => (typeof v === "string" ? { name, type: "plain_text", text: v } : { name, type: "json", json: v }));
     const objects = (config["durable_objects"] as { bindings: object[] }).bindings.map((b) => ({ ...b, type: "durable_object_namespace", namespace_id: "x" })) as unknown as Live["bindings"];
     const buckets = ((config["r2_buckets"] ?? []) as { binding: string; bucket_name: string }[]).map((b) => ({ name: b.binding, type: "r2_bucket", bucket_name: b.bucket_name }));
-    this.workers.set(config.name, { live: { id: `v${Math.random()}`, bindings: [...vars, ...objects, ...buckets, ...((config["vpc_services"] ?? []) as { binding: string; service_id: string }[]).map((b) => ({ name: b.binding, type: "vpc_service", service_id: b.service_id })), ...((config["oidc_tokens"] ?? []) as { binding: string; audience: string }[]).map((b) => ({ name: b.binding, type: "oidc_token", audience: b.audience })), ...(config["ai"] ? [{ name: "AI", type: "ai", project: "p" }] : [])],
+    this.workers.set(config.name, { live: { id: `v${Math.random()}`, bindings: [...vars, ...objects, ...buckets, ...others(config), ...((config["vpc_services"] ?? []) as { binding: string; service_id: string }[]).map((b) => ({ name: b.binding, type: "vpc_service", service_id: b.service_id })), ...((config["oidc_tokens"] ?? []) as { binding: string; audience: string }[]).map((b) => ({ name: b.binding, type: "oidc_token", audience: b.audience })), ...(config["ai"] ? [{ name: "AI", type: "ai", project: "p" }] : [])],
       runtime: { migration_tag: (config["migrations"] as { tag: string }[]).at(-1)!.tag, compatibility_date: config["compatibility_date"], compatibility_flags: config["compatibility_flags"], limits: config["limits"], usage_model: "standard" } } });
     return `https://${config.name}.example.workers.dev`;
   }
@@ -183,4 +186,21 @@ test("agent.ts: what it imports may stand beside it, and the program gets it and
   const text = 'Say "$&" and \\n', at = directory({ "agent.ts": "", "shop.ts": "", "package.json": "{}", "node_modules/x/index.js": "", "lib/a.ts": "", "instructions.md": text }), cloud = await created(at);
   assert.equal((cloud.built!["alias"] as Record<string, string>)["skymote/agent"], readDirectory(at).agent); assert.equal(cloud.code, `one ${JSON.stringify(text)}`);
   const plain = await created(); assert.equal(plain.built!["alias"], undefined); assert.equal(plain.code, 'one ""');
+});
+const PROVIDER = { api: "openai-completions", url: "https://api.example.com/v1/", secret: "MODEL_KEY", context: 128000 }, D1 = "0a1b2c3d-0000-4000-8000-000000000000", KV = "0123456789abcdef0123456789abcdef";
+test("bindings, secrets and a provider: checked, and no name of Skymote is taken", () => {
+  const env = new Set([...readFileSync(path.join(root, "packages/skymote/src/env.ts"), "utf8").matchAll(/^  readonly (\w+)\??:/gm)].map((m) => m[1])); assert.ok(env.size > 15); assert.deepEqual([...env].filter((name) => !RESERVED.has(name!)), []);
+  const model = (provider: object, id = "gpt") => ({ secrets: ["MODEL_KEY"], model: { ...SETTINGS.model, id, provider } });
+  assert.deepEqual(readDirectory(directory({}, model(PROVIDER))).settings.model.provider, { ...PROVIDER, url: "https://api.example.com/v1", reasoning: false });
+  const wrong: [object, RegExp][] = [[{ secrets: ["OWNER_TOKEN"] }, /belongs to Skymote/], [{ secrets: ["ENROLL_A"] }, /belongs to Skymote/], [{ secrets: ["a"] }, /not valid/], [{ secrets: ["A", "A"] }, /twice/], [{ secrets: { A: "value" } }, /list of names/],
+    [{ bindings: { AI: { d1: D1 } } }, /belongs to Skymote/], [{ bindings: { RUNNER_X: { d1: D1 } } }, /belongs to Skymote/], [{ bindings: { A: { d1: D1, kv: KV } } }, /exactly one/], [{ bindings: { A: {} } }, /exactly one/], [{ bindings: { A: { kv: KV, entrypoint: "B" } } }, /exactly one/], [{ bindings: { A: { d1: "x" } } }, /id of the database/], [{ bindings: { A: { kv: KV } }, secrets: ["A"] }, /and in `secrets`/],
+    [{ model: { ...SETTINGS.model, id: "gpt" } }, /Workers AI/], [model({ ...PROVIDER, url: "http://x.y" }), /https/], [model({ ...PROVIDER, url: "https://a:b@x.y" }), /https/], [model({ ...PROVIDER, secret: "OTHER" }), /from `secrets`/], [model({ ...PROVIDER, api: "x" }), /one of/], [model({ ...PROVIDER, context: 1 }), /context/], [model({ ...PROVIDER, key: "sk" }), /unknown field `key`/]];
+  for (const [settings, error] of wrong) assert.throws(() => readDirectory(directory({}, settings)), error, JSON.stringify(settings));
+});
+test("bindings are compared with what is deployed, and missing secrets are named", async () => {
+  const at = directory({}, { bindings: { DB: { d1: D1 }, CACHE: { kv: KV }, FILES: { r2: "files" }, SHOP: { worker: "shop" }, API: { worker: "shop", entrypoint: "Api" } }, secrets: ["SHOP_KEY", "MODEL_KEY"], model: { ...SETTINGS.model, id: "gpt", provider: PROVIDER } }), cloud = await created();
+  const first = await run(at, cloud); assert.deepEqual(first.changes.map((c) => c.what), ["API", "CACHE", "DB", "FILES", "MODEL", "PROVIDER", "SHOP"]); assert.deepEqual(first.missingSecrets, ["SHOP_KEY", "MODEL_KEY"]); assert.match(first.said, /secrets set/);
+  const sky = cloud.workers.get("sky")!; sky.live = { ...sky.live, bindings: [...sky.live.bindings, { name: "SHOP_KEY", type: "secret_text" }] };
+  const again = await run(at, cloud); assert.equal(again.result, "nothing"); assert.deepEqual(again.missingSecrets, ["MODEL_KEY"]);
+  assert.deepEqual((await run(directory(), cloud, { dryRun: true })).changes.map((c) => c.what), first.changes.map((c) => c.what));
 });

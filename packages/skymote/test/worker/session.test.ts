@@ -97,6 +97,10 @@ test("own functions: looked up, called with an id, and JSON comes back", async (
   const id = await start(`RUN\nconst types = await api("shop"); const a = await tools.shop__count({ key: "plain" }); return { types: JSON.stringify(types), a, nothing: await tools.shop__nothing({}), slow: await tools.shop__slow({}).catch((e) => e.message), wrong: await tools.shop__count({}).catch((e) => e.message) }`), said = await answer(id);
   assert.match(said, /shop__count/); assert.match(said, /op-[0-9a-hjkmnp-tv-z]{10}/); assert.match(said, /1970-01-01T00:00:00.000Z/); assert.match(said, /"?nothing"?: ?null/); assert.match(said, /shop__slow did not answer within/); assert.match(said, /key/);
 });
+test("a conversation goes on with the model of a new release", async () => {
+  const id = await start("MODEL"); assert.equal(await answer(id), "scripted"); await raw(`session/${id}/nextModel`, "newer"); await raw(`session/${id}/restart`); await sleep(300);
+  await api("POST", `/sessions/${id}`, { text: "MODEL" }); await until("the new model", async () => (await answer(id)) === "newer");
+});
 for (const [fn, release, runs] of [["count", "r1", 2], ["count", "r2", 1], ["refund", "r1", 1]] as const) test(`own functions: ${fn} is interrupted, and goes on in release ${release}`, async () => {
   const key = `${fn}-${release}`, id = await start(`RUN\nlet r; try { r = await tools.shop__${fn}({ key: "${key}", ms: 3000 }) } catch (e) { r = "CAUGHT " + e.message }; return { r, after: (await tools.shop__count({ key: "${key}-after" })).times }`);
   const first = (await until("begun", async () => { const ids = await raw(`session/${id}/shopCalls`, key); return ids.length && ids; }))[0];

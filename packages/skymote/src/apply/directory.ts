@@ -4,17 +4,24 @@ import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSyn
 import path from "node:path";
 import { bindingsOf, SIZES, type Size } from "../pool-setting.ts";
 import { Problem } from "../problem.ts";
+import { PROTOCOLS, type ProviderSetting } from "../provider-setting.ts";
 import { type Host } from "../host.ts";
 import { checkBudgets, checkPrice, type Budget, type Price } from "../budget.ts";
 
 /** One place for sandboxes: a runner on a machine through Workers VPC, or Cloudflare Containers. */
 export type Place = { readonly name: string; readonly about?: string; readonly max?: number } & ({ readonly vpcService: string; readonly audience: string } | { readonly container: Size; readonly downloads: boolean });
+/** Something in the Cloudflare account: a D1 database, a KV namespace, an R2 bucket, or another Worker. */
+export type Binding = { readonly d1: string } | { readonly kv: string } | { readonly r2: string } | { readonly worker: string; readonly entrypoint?: string };
 /** The settings of a deployment, as `skymote.jsonc` has them. */
 export interface Settings {
   /** Of the Worker. The names of the script Worker and of the bucket begin with it. */
   readonly name: string;
   readonly cloudflare: { readonly profile?: string };
-  readonly model: { readonly id: string; readonly price: Price };
+  readonly model: { readonly id: string; readonly price: Price; /** Without it the model is on Workers AI. */ readonly provider?: ProviderSetting };
+  /** What the functions of `agent.ts` can use, by the name they have in `env`. */
+  readonly bindings?: Readonly<Record<string, Binding>>;
+  /** The names of secrets. Their values are never here. */
+  readonly secrets?: readonly string[];
   readonly budgets: readonly Budget[];
   /** Where sandboxes can be, in the order of the file. Without it, or with `false`, there are none. */
   readonly sandboxes?: readonly Place[] | false;
@@ -95,12 +102,51 @@ function checkPlaces(value: unknown): Place[] {
   return places;
 }
 
+/** Names in `env` that are Skymote's own. A test compares them with `env.ts`. */
+export const RESERVED: ReadonlySet<string> = new Set(["SESSION", "DIRECTORY", "CONNECTION", "ACCESS", "TREASURY", "SCRIPT", "AI", "SKILLS", "BOX", "MODEL", "PROVIDER", "PRICE", "BUDGETS", "OWNER", "RELEASE", "HOST_TOOLS", "HOSTS", "SANDBOXES", "KEEP_DAYS", "TOKEN_DAYS", "OWNER_TOKEN"]);
+function envName(name: unknown, where: string): string {
+  const ok = text(name, where, /^[A-Z][A-Z0-9_]{0,63}$/);
+  if (RESERVED.has(ok) || /^(RUNNER|ENROLL|SKYMOTE|CLOUDFLARE|WRANGLER)_/.test(ok)) throw new Error(`${where} cannot be ${ok}, which belongs to Skymote`);
+  return ok;
+}
+function checkSecrets(value: unknown): string[] {
+  if (!Array.isArray(value) || value.length > 50) throw new Error("`secrets` is a list of names, at most 50. Their values are set with `skymote secrets set`");
+  const names = value.map((name) => envName(name, "A name in `secrets`"));
+  if (new Set(names).size !== names.length) throw new Error("A name is twice in `secrets`");
+  return names;
+}
+function checkBindings(value: unknown, secrets: readonly string[]): Record<string, Binding> {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error("`bindings` is an object of names");
+  return Object.fromEntries(Object.entries(value).map(([name, one]): [string, Binding] => {
+    const where = `\`bindings.${name}\``; envName(name, "A name in `bindings`");
+    if (secrets.includes(name)) throw new Error(`${name} is in \`bindings\` and in \`secrets\``);
+    const all = fields(one, where, [], ["d1", "kv", "r2", "worker", "entrypoint"]), kinds = Object.keys(all).filter((key) => key !== "entrypoint"), kind = kinds[0];
+    if (kinds.length !== 1 || (kind !== "worker" && "entrypoint" in all)) throw new Error(`${where} has exactly one of d1, kv, r2 and worker, and \`entrypoint\` only with a worker`);
+    if (kind === "d1") return [name, { d1: text(all["d1"], `The id of the database in ${where}`, /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/) }];
+    if (kind === "kv") return [name, { kv: text(all["kv"], `The id of the namespace in ${where}`, /^[0-9a-f]{32}$/) }];
+    if (kind === "r2") return [name, { r2: text(all["r2"], `The bucket in ${where}`, /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/) }];
+    return [name, { worker: text(all["worker"], `The Worker in ${where}`, /^[a-z0-9_-]{1,63}$/), ...(all["entrypoint"] === undefined ? {} : { entrypoint: text(all["entrypoint"], `\`entrypoint\` of ${where}`, /^[A-Za-z_$][\w$]*$/) }) }];
+  }));
+}
+function checkProvider(value: unknown, secrets: readonly string[]): ProviderSetting {
+  const { api, url, secret, context, reasoning = false } = fields(value, "`model.provider`", ["api", "url", "secret", "context"], ["reasoning"]);
+  if (!PROTOCOLS.includes(api as never)) throw new Error(`\`model.provider.api\` is one of ${PROTOCOLS.join(", ")}`);
+  const at = typeof url === "string" && URL.canParse(url) ? new URL(url) : undefined;
+  if (at?.protocol !== "https:" || at.username || at.password || at.search || at.hash) throw new Error("`model.provider.url` is an https address without a name, a password or a query");
+  if (typeof secret !== "string" || !secrets.includes(secret)) throw new Error("`model.provider.secret` is a name from `secrets`");
+  if (typeof context !== "number" || !Number.isInteger(context) || context < 8000 || context > 1e8) throw new Error("`model.provider.context` is how many tokens the model can read, at least 8000");
+  if (typeof reasoning !== "boolean") throw new Error("`model.provider.reasoning` is true or false");
+  return { api: api as ProviderSetting["api"], url: (url as string).replace(/\/+$/, ""), secret, context, reasoning };
+}
+
 export function checkSettings(value: unknown): Settings {
   if (value !== null && typeof value === "object" && "sandbox" in value) throw new Error("`sandbox` is called `sandboxes` now and has a name for each place: \"sandboxes\": { \"my-machine\": { \"vpcService\": ..., \"audience\": ... } }, or false");
-  const all = fields(value, "skymote.jsonc", ["name", "model", "budgets", "access"], ["cloudflare", "sandboxes", "sessions", "hostTools"]);
+  const all = fields(value, "skymote.jsonc", ["name", "model", "budgets", "access"], ["cloudflare", "sandboxes", "sessions", "hostTools", "bindings", "secrets"]);
   const cloudflare = fields(all["cloudflare"] ?? {}, "`cloudflare`", [], ["profile"]);
-  const model = fields(all["model"], "`model`", ["id", "price"]);
-  fields(model["price"], "`model.price`", ["input", "cached", "output"]);
+  const model = fields(all["model"], "`model`", ["id", "price"], ["provider"]);
+  fields(model["price"], "`model.price`", ["input", "cached", "output"], ["cacheWrite"]);
+  const secrets = all["secrets"] === undefined ? undefined : checkSecrets(all["secrets"]), bindings = all["bindings"] === undefined ? undefined : checkBindings(all["bindings"], secrets ?? []);
+  const provider = model["provider"] === undefined ? undefined : checkProvider(model["provider"], secrets ?? []);
   checkBudgets(all["budgets"]);
   for (const budget of all["budgets"] as unknown[]) fields(budget, "A budget", ["window", "usd"]);
   const sandboxes = all["sandboxes"] === undefined ? undefined : all["sandboxes"] !== false && checkPlaces(all["sandboxes"]);
@@ -113,7 +159,8 @@ export function checkSettings(value: unknown): Settings {
   return {
     name: text(all["name"], "`name`", /^[a-z][a-z0-9-]{0,39}$/),
     cloudflare: cloudflare["profile"] === undefined ? {} : { profile: text(cloudflare["profile"], "`cloudflare.profile`", /^[\w.-]+$/) },
-    model: { id: text(model["id"], "`model.id`", /^@\S+$/), price: checkPrice(model["price"]) },
+    model: { id: text(model["id"], provider ? "`model.id`" : "`model.id` of a model on Workers AI", provider ? /^\S{1,200}$/ : /^@\S+$/), price: checkPrice(model["price"]), ...(provider ? { provider } : {}) },
+    ...(bindings ? { bindings } : {}), ...(secrets ? { secrets } : {}),
     budgets: all["budgets"] as Budget[],
     ...(sandboxes === undefined ? {} : { sandboxes }),
     ...(keepDays === undefined ? {} : { sessions: { keepDays } }),

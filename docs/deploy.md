@@ -36,11 +36,15 @@ my-skymote/
     "cloud": { "container": "standard-1", "downloads": true },          // Cloudflare Containers. The first place is the default
     "my-machine": { "vpcService": "...", "audience": "...", "max": 5 }  // a runner behind Cloudflare Tunnel
   },
+  "bindings": { "DB": { "d1": "<id>" } },   // optional, for the functions of agent.ts
+  "secrets": ["SHOP_KEY"],                  // optional, names only
   "sessions": { "keepDays": 30 },           // optional: a session is deleted so many days after its last use, unless it is pinned
   "access": { "users": [{ "name": "me" }], "tokenDays": 90,   // exactly one user for now
     "hosts": [{ "name": "matrix", "keys": ["<Ed25519 public key, base64url>"], "users": ["me"] }] }   // optional; two keys at most, to change them
 }
 ```
+
+`bindings` and `secrets` are explained in [your own agent](custom-agents.md#databases-other-workers-and-keys).
 
 ```bash
 skymote apply my-skymote             # shows the changes and asks
@@ -63,3 +67,29 @@ skymote apply my-skymote --plan <id> # deploys exactly that plan, or nothing
 - To go back, apply the older directory. Never deploy `packages/*/wrangler.jsonc` directly: they are incomplete.
 - A new version of the script Worker gets a new name, and the one it replaces is deleted; it stores nothing. Deploy when no session is
   busy: scripts can fail during the switch, and for some minutes in sessions that are awake.
+
+## Another provider
+
+The model can also be outside Workers AI:
+
+```jsonc
+"secrets": ["MODEL_KEY"],
+"model": {
+  "id": "<name of the model there>",
+  "price": { "input": 1, "cached": 0.1, "cacheWrite": 1.25, "output": 5 },   // `cacheWrite` only if it costs something else than `input`
+  "provider": {
+    "api": "openai-completions",            // or openai-responses, anthropic-messages, google-generative-ai
+    "url": "https://api.example.com/v1",    // for anthropic-messages without /v1
+    "secret": "MODEL_KEY",
+    "context": 128000,                      // how many tokens it can read
+    "reasoning": false                      // optional: true if it takes a level of thinking
+  }
+}
+```
+
+- Everything in a conversation then goes to that provider, also the older part of a conversation that goes on. `apply` shows the address.
+- Set the key after the first `apply`, with `skymote secrets set MODEL_KEY -C my-skymote`. Until then prompts end with an error that says so.
+- The budget counts with the prices you write here. Prices that depend on the length of the prompt or the time of the day cannot be expressed, so
+  take the highest. A price of 0 is allowed; then the budget does not limit anything.
+- Tested with servers of our own that speak `openai-completions` and `anthropic-messages`, not yet with a real provider. The other two
+  are untested.

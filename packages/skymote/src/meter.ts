@@ -10,10 +10,10 @@ const LEDGER_MS = 10_000;
 export interface Ledger { reserve(micros: number): Promise<Reservation>; settle(hour: number, reserved: number, actual: number): Promise<unknown> }
 
 export const costOf = (price: Price, usage: Pick<Usage, "input" | "output" | "cacheRead" | "cacheWrite">) =>
-  Math.ceil((usage.input + usage.cacheWrite) * price.input + usage.cacheRead * price.cached + usage.output * price.output);
+  Math.ceil(usage.input * price.input + usage.cacheWrite * (price.cacheWrite ?? price.input) + usage.cacheRead * price.cached + usage.output * price.output);
 /** The most a request can cost. Text has fewer tokens than half its bytes; only unusual text such as random data has more. */
 export const mostOf = (price: Price, context: unknown) =>
-  Math.ceil(new TextEncoder().encode(JSON.stringify(context)).length / 2 * price.input + MAX_OUTPUT_TOKENS * price.output);
+  Math.ceil(new TextEncoder().encode(JSON.stringify(context)).length / 2 * Math.max(price.input, price.cacheWrite ?? 0) + MAX_OUTPUT_TOKENS * price.output);
 
 /** What a finished request cost. `undefined` if nobody knows, for example after a lost connection. */
 export function finalCost(price: Price, message: AssistantMessage): number | undefined {

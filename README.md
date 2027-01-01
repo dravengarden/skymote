@@ -74,7 +74,7 @@ Everything here is optional. Leave it out, and you get the defaults.
 |---|---|
 | Instructions | `instructions.md`, added to the built-in prompt |
 | Skills | `skills/<name>/SKILL.md`, for the things you want done your way |
-| Model | Any model on Workers AI that can call tools |
+| Model | Any model on Workers AI that can call tools, or [another provider](docs/deploy.md#another-provider) |
 | Sandboxes | On Cloudflare, on your servers, both, or none at all |
 | Your own agent | `agent.ts`: functions of your own for its scripts, another role, other limits |
 
@@ -89,8 +89,8 @@ const dice = functions("dice", "Roll dice.", {
 export default defineAgent({ prompt: "You are the referee of a board game.", parts: [dice] });   // add sandbox() to keep the sandboxes
 ```
 
-[Your own agent](docs/custom-agents.md) has the details, and [`examples/weather`](examples/weather/agent.ts) is a whole one. Keys and databases for
-your functions are planned, and so are models outside Workers AI.
+[Your own agent](docs/custom-agents.md) has the details, and [`examples/weather`](examples/weather/agent.ts) only looks up the weather, and
+[`examples/notes`](examples/notes/agent.ts) remembers things in a database.
 
 Without sandboxes the agent still runs scripts, so it can calculate and work on text you give it. It has no shell and no files then.
 
@@ -154,7 +154,7 @@ Then [give that computer a token](docs/command.md#machines).
 
 - It does not browse the web, and this is not planned. A sandbox reaches public npm packages and GitHub repositories at most.
 - One user per deployment. Several machines and services can act for that user.
-- Models from Workers AI only.
+- Models outside Workers AI are new, and not yet tested with a real provider.
 - A server of yours has to run NixOS on x86-64.
 - The budgets cover the model, not the containers.
 - The sandboxes are built for your own agent, which may have been misled. They are not for renting out to strangers.

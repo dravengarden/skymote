@@ -3,8 +3,12 @@
 **A general agent in your own cloud.** · [Website](https://dravengarden.github.io/skymote/) · [中文](https://dravengarden.github.io/skymote/zh/)
 
 Give Skymote a task in plain words and close your laptop. It works on it in your own Cloudflare account, and has the answer ready when you come
-back: a calculation, a comparison, a cleaned-up table, or a look into some software. When it needs a computer, it starts sandboxes, and they can be
-in different places:
+back: a calculation, a comparison, a cleaned-up table, or a look into some software.
+
+Skymote is the [Pi](https://github.com/earendil-works/pi) agent, running on Cloudflare. It works without writing any code, and
+[you can change what it is](#make-it-yours).
+
+Sandboxes are optional. With them it also has computers to work on, and they can be in different places:
 
 | Where | Sandbox | |
 |---|---|---|
@@ -58,8 +62,23 @@ return await Promise.all(ids.map((id) => tools.sandbox_exec({ id, command: `pyth
   sent. This is an estimate from list prices, so the bill can differ a little.
 - **It sleeps when idle.** Beyond the $5 Workers Paid plan, the model and containers, normal use is expected to cost nothing extra.
 
-The loop is [Pi Durable](https://github.com/earendil-works/pi), on Cloudflare Durable Objects. All parts are described in the
+The loop, the scripts and their recovery come from [Pi Durable](https://github.com/earendil-works/pi), on Cloudflare Durable Objects. Skymote adds the
+sandboxes, the budget, access and the deployment. All parts are described in the
 [architecture](docs/architecture.md).
+
+## Make it yours
+
+Everything here is optional. Leave it out, and you get the defaults.
+
+| | Today |
+|---|---|
+| Instructions | `instructions.md`, added to the built-in prompt |
+| Skills | `skills/<name>/SKILL.md`, for the things you want done your way |
+| Model | Any model on Workers AI that can call tools |
+| Sandboxes | On Cloudflare, on your servers, both, or none at all with `"sandboxes": false` |
+| Your own functions | Not yet, except read-only ones from a [host](docs/hosts.md#read-only-tools-from-a-host). [The proposal](docs/custom-agents.md): define the agent in code, with any functions, prompt and Pi extensions |
+
+Without sandboxes the agent still runs scripts, so it can calculate and work on text you give it. It has no shell and no files then.
 
 ## Get started
 
@@ -75,7 +94,7 @@ You need [Nix](https://nixos.org/download/) or [Node 24](docs/deploy.md#the-comm
        "price": { "input": 0.3, "cached": 0.006, "output": 1.2 }   // dollars per million tokens; check the current price
      },
      "budgets": [{ "window": "7d", "usd": 5 }],
-     "sandboxes": { "cloud": { "container": "standard-1", "downloads": true } },   // Cloudflare bills these apart from the budget
+     "sandboxes": { "cloud": { "container": "standard-1", "downloads": true } },   // or false for none. Cloudflare bills these apart from the budget
      "access": { "users": [{ "name": "me" }] }
    }
    ```
@@ -95,7 +114,7 @@ You need [Nix](https://nixos.org/download/) or [Node 24](docs/deploy.md#the-comm
    skymote                                         # or talk to it in this terminal
    ```
 
-4. Its commands run in [Cloudflare Containers](docs/containers.md). To use your own hardware, too, [connect a machine](docs/runner.md). This takes
+4. With the `sandboxes` above, its commands run in [Cloudflare Containers](docs/containers.md). To use your own hardware, too, [connect a machine](docs/runner.md). This takes
    an x86-64 NixOS machine with KVM.
 
 ### On your other computers
@@ -138,6 +157,7 @@ Then [give that computer a token](docs/command.md#machines).
 | [The command](docs/command.md) | JSON output, exit codes, machines and tokens |
 | [Hosts](docs/hosts.md) | Let a service offer Skymote to its users |
 | [Downloads](docs/downloads.md) | What the npm and GitHub gateway allows, and what remains risky |
+| [Custom agents](docs/custom-agents.md) | A proposal, not built yet: your own functions, prompt and extensions |
 | [Design](docs/design.md) | Why it is built like this, quotas, threat model |
 | Test results | [Stage 0](docs/stage-0.md), [stage 1](docs/stage-1.md), [stage 2](docs/stage-2.md) |
 

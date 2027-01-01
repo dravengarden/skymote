@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Skymote: a general agent in your own cloud</title>
-<meta name="description" content="Give it a task and close your laptop. It works in your own Cloudflare account and starts sandboxes when it needs a computer.">
+<meta name="description" content="Give it a task and close your laptop. The Pi agent works in your own Cloudflare account, with sandboxes if you want them.">
 <meta property="og:title" content="Skymote">
 <meta property="og:description" content="A general agent in your own cloud.">
 <meta property="og:type" content="website">
@@ -45,7 +45,7 @@
 
   <main id="main" class="hero wrap">
     <h1>A general agent in your own cloud</h1>
-    <p class="lede">Give it a task in plain words and close your laptop. Skymote works on it in your Cloudflare account, starts sandboxes when it needs a computer, and has the answer ready when you come back.</p>
+    <p class="lede">Give it a task in plain words and close your laptop. Skymote is the <a href="https://github.com/earendil-works/pi">Pi</a> agent, running in your Cloudflare account. It goes on without you, and has the answer ready when you come back. Give it sandboxes if it should have computers, too.</p>
     <p class="actions"><a class="button" href="#start">Set up your own</a><a class="plain" href="#run">See a real run</a></p>
   </main>
 
@@ -108,7 +108,7 @@ return await Promise.all(ids.map(id =&gt;
   <div class="wrap split">
     <div>
       <h2>For anything a computer can work out</h2>
-      <p class="intro">You ask in plain words. It has computers of its own, so it can calculate and check instead of guessing.</p>
+      <p class="intro">You ask in plain words. It runs code, so it can calculate and check instead of guessing.</p>
       <p class="intro">It does not browse the web or read your mail. Its sandboxes reach npm and GitHub at most.</p>
     </div>
     <dl class="cases">
@@ -145,6 +145,15 @@ return await Promise.all(ids.map(id =&gt;
       </div>
     </div>
     <p class="note">In the CodeAct paper, agents that acted in code succeeded up to 20% more often than those using JSON or text. That was measured with Python and other models, not with Skymote.</p>
+
+    <h2 class="later">Use it as it is, or make it yours</h2>
+    <p class="intro">It works without writing any code. Everything below is optional.</p>
+    <dl class="cases">
+      <div><dt>Instructions and skills</dt><dd>Tell it how to behave, and write down how you want things done.</dd></div>
+      <div><dt>Model</dt><dd>Take any model on Workers AI that can call tools.</dd></div>
+      <div><dt>Sandboxes</dt><dd>On Cloudflare, on your servers, or none. They are a set of functions, and without them it still calculates in scripts.</dd></div>
+      <div><dt>Your own functions</dt><dd>Planned: define the agent in code, with the functions you choose. <a href="https://github.com/dravengarden/skymote/blob/main/docs/custom-agents.md">The proposal</a></dd></div>
+    </dl>
   </div>
 </section>
 
@@ -260,7 +269,7 @@ skymote apply my-skymote</code></pre></li>
   -C my-skymote --url https://&lt;address of the Worker&gt;
 skymote ask "What can you do?"
 skymote    # or talk to it</code></pre></li>
-      <li><div><h3>Give it hands</h3><p>Commands run in containers on Cloudflare. <a href="https://github.com/dravengarden/skymote/blob/main/docs/containers.md">Sizes and cost</a></p><p>Or use your own hardware, an x86-64 NixOS machine with KVM. <a href="https://github.com/dravengarden/skymote/blob/main/docs/runner.md">Connect a machine</a></p></div>
+      <li><div><h3>Give it hands, if you like</h3><p>Commands run in containers on Cloudflare. <a href="https://github.com/dravengarden/skymote/blob/main/docs/containers.md">Sizes and cost</a></p><p>Or use your own hardware, an x86-64 NixOS machine with KVM. <a href="https://github.com/dravengarden/skymote/blob/main/docs/runner.md">Connect a machine</a></p></div>
 <pre tabindex="0" data-lang="jsonc"><code>"sandboxes": {
   "cloud": { "container": "standard-1", "downloads": true },
   // your own machine, optional

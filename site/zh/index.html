@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Skymote：通用 agent，在你自己的云上</title>
-<meta name="description" content="交代一件事，然后合上笔记本。它在你自己的 Cloudflare 账号里干活，需要电脑时就启动沙箱。">
+<meta name="description" content="交代一件事，然后合上笔记本。Pi agent 在你自己的 Cloudflare 账号里干活，沙箱可用可不用。">
 <meta property="og:title" content="Skymote">
 <meta property="og:description" content="通用 agent，在你自己的云上。">
 <meta property="og:type" content="website">
@@ -45,7 +45,7 @@
 
   <main id="main" class="hero wrap">
     <h1><span>通用 agent，</span><span>在你的云上</span></h1>
-    <p class="lede">用平常的话交代一件事，然后合上笔记本。Skymote 在你的 Cloudflare 账号里继续干活，需要电脑时就启动沙箱。等你回来，答案已经准备好了。</p>
+    <p class="lede">用平常的话交代一件事，然后合上笔记本。Skymote 就是运行在你 Cloudflare 账号里的 <a href="https://github.com/earendil-works/pi">Pi</a> agent。你不在，它也会继续干活，等你回来，答案已经准备好了。想让它有电脑可用，再给它配上沙箱。</p>
     <p class="actions"><a class="button" href="#start">部署你自己的</a><a class="plain" href="#run">看一次真实运行</a></p>
   </main>
 
@@ -108,7 +108,7 @@ return await Promise.all(ids.map(id =&gt;
   <div class="wrap split">
     <div>
       <h2>能算清的，交给它</h2>
-      <p class="intro">用平常的话提问就行。它有自己的电脑可用，能实际计算和检查，不必靠猜。</p>
+      <p class="intro">用平常的话提问就行。它会运行代码，能实际计算和检查，不必靠猜。</p>
       <p class="intro">它不浏览网页，也不读你的邮件。沙箱最多只能连到 npm 和 GitHub。</p>
     </div>
     <dl class="cases">
@@ -145,6 +145,15 @@ return await Promise.all(ids.map(id =&gt;
       </div>
     </div>
     <p class="note">CodeAct 论文里，用代码行动的 agent 比用 JSON 或文本的成功率最多高 20%。那是用 Python 和其他模型测的，不是 Skymote 的成绩。</p>
+
+    <h2 class="later">开箱即用，也可以改成你的</h2>
+    <p class="intro">不写代码就能用。下面每一项都是可选的。</p>
+    <dl class="cases">
+      <div><dt>说明和 skill</dt><dd>告诉它该怎么做事，把你的做法写下来。</dd></div>
+      <div><dt>模型</dt><dd>Workers AI 上能调用工具的模型都可以选。</dd></div>
+      <div><dt>沙箱</dt><dd>放在 Cloudflare、放在你的服务器，或者不要。沙箱只是一组函数，没有它，脚本照样能计算。</dd></div>
+      <div><dt>你自己的函数</dt><dd>计划中：用代码定义 agent，函数由你来选。<a href="https://github.com/dravengarden/skymote/blob/main/docs/custom-agents.md">设计草案（英文）</a></dd></div>
+    </dl>
   </div>
 </section>
 
@@ -260,7 +269,7 @@ skymote apply my-skymote</code></pre></li>
   -C my-skymote --url https://&lt;address of the Worker&gt;
 skymote ask "What can you do?"
 skymote    # or talk to it</code></pre></li>
-      <li><div><h3>给它双手</h3><p>命令在 Cloudflare 的容器里执行。 <a href="https://github.com/dravengarden/skymote/blob/main/docs/containers.md">规格和费用（英文）</a></p><p>也可以用你自己的硬件：一台支持 KVM 的 x86-64 NixOS 机器。 <a href="https://github.com/dravengarden/skymote/blob/main/docs/runner.md">连接机器（英文）</a></p></div>
+      <li><div><h3>给它双手（可选）</h3><p>命令在 Cloudflare 的容器里执行。 <a href="https://github.com/dravengarden/skymote/blob/main/docs/containers.md">规格和费用（英文）</a></p><p>也可以用你自己的硬件：一台支持 KVM 的 x86-64 NixOS 机器。 <a href="https://github.com/dravengarden/skymote/blob/main/docs/runner.md">连接机器（英文）</a></p></div>
 <pre tabindex="0" data-lang="jsonc"><code>"sandboxes": {
   "cloud": { "container": "standard-1", "downloads": true },
   // your own machine, optional

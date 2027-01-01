@@ -1,0 +1,8 @@
+// An agent with functions of its own and no sandboxes. Deploy it with `skymote apply examples/weather`.
+{
+  "name": "skymote-weather",
+  "model": { "id": "@cf/deepseek-ai/deepseek-v4.1-flash-1214", "price": { "input": 0.3, "cached": 0.006, "output": 1.2 } },   // dollars per million tokens; check the current price
+  "budgets": [{ "window": "7d", "usd": 1 }],
+  "sandboxes": false,
+  "access": { "users": [{ "name": "me" }] }
+}

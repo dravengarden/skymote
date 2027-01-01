@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import type { Cloud, Live, WorkerConfig } from "./cloud.ts";
+import type { Cloud, Live, WorkerConfig, Program } from "./cloud.ts";
 import { bindingsOf, type PoolSetting } from "../pool-setting.ts";
 import { EXIT, Problem } from "../problem.ts";
 import { canonical, parseJsonc, readDirectory, sha256, type Directory } from "./directory.ts";
@@ -27,23 +27,32 @@ const read = (file: string) => parseJsonc(readFileSync(file, "utf8")) as Record<
 const manifestOf = (release: string) => `releases/${release}/manifest.json`;
 
 /** The configurations of both Workers, still without the release and the name of the script Worker. */
-function workers(root: string, { settings, instructions }: Directory): { main: WorkerConfig; script: WorkerConfig } {
+export function workers(root: string, { settings, agent }: Directory): { main: WorkerConfig; script: WorkerConfig } {
   const load = (name: string) => {
     const { $schema: _, ...config } = read(path.join(root, "packages", name, "wrangler.jsonc"));
     return { ...config, main: path.join(root, "packages", name, String(config["main"])) } as Record<string, unknown>;
   };
-  const { model, budgets, sandboxes, access, name } = settings, pools = sandboxes || [], runners = pools.flatMap((p) => ("vpcService" in p ? [{ ...p, ...bindingsOf(p.name) }] : []));
+  const { model, budgets, access, name } = settings, pools = settings.sandboxes || [], runners = pools.flatMap((p) => ("vpcService" in p ? [{ ...p, ...bindingsOf(p.name) }] : []));
   const places = pools.map((p): PoolSetting => { if (!("vpcService" in p)) return p; const { vpcService: _, audience: _a, ...rest } = p; return { ...rest, runner: true }; });
   return {
     script: { ...load("script-worker"), name: `${name}-script` },
     main: { ...load("skymote"), name,
-      vars: { ...(sandboxes === false ? { SANDBOXES: "off" } : places.length ? { SANDBOXES: places } : {}), ...(settings.sessions && { KEEP_DAYS: settings.sessions.keepDays }), ...(settings.hostTools && { HOST_TOOLS: settings.hostTools }), OWNER: access.users[0]!.name, MODEL: model.id, PRICE: model.price, BUDGETS: budgets, TOKEN_DAYS: access.tokenDays, ...(access.hosts ? { HOSTS: access.hosts } : {}) },
+      vars: { SANDBOXES: places.length ? places : "off", ...(settings.sessions && { KEEP_DAYS: settings.sessions.keepDays }), ...(settings.hostTools && { HOST_TOOLS: settings.hostTools }), OWNER: access.users[0]!.name, MODEL: model.id, PRICE: model.price, BUDGETS: budgets, TOKEN_DAYS: access.tokenDays, ...(access.hosts ? { HOSTS: access.hosts } : {}) },
       r2_buckets: [{ binding: "SKILLS", bucket_name: `${name}-skills` }],
       // Only this Worker's identity is accepted by the runner at the other end.
       ...(runners.length ? { vpc_services: runners.map((r) => ({ binding: r.service, service_id: r.vpcService })), oidc_tokens: runners.map((r) => ({ binding: r.token, audience: r.audience })) } : {}),
       ...(pools.some((p) => "container" in p) ? { containers: [{ class_name: "Box", scheduling_policy: "durable_object" }] } : {}),
-      define: { SKYMOTE_INSTRUCTIONS: JSON.stringify(instructions) } },
+      // The names that `agent.ts` imports, and the agent itself. Without one the Worker finds its own.
+      ...(agent === undefined ? {} : { alias: { "skymote/agent": agent, "skymote/sandbox": path.join(root, "packages/skymote/src/tools.ts"), skymote: path.join(root, "packages/skymote/src/sdk.ts") } }),
+      define: { SKYMOTE_INSTRUCTIONS: JSON.stringify(PLACE) } },
   };
+}
+/** Where the instructions go in the program. They are compared apart, so it is built without them. */
+const PLACE = "@@ SKYMOTE INSTRUCTIONS @@";
+function instruct({ digest, files }: Program, instructions: string): Program {
+  const parts = Buffer.from(files.get("index.js")!).toString("utf8").split(JSON.stringify(PLACE));
+  if (parts.length < 2) throw new Error("The program has no place for the instructions");
+  return { digest, files: new Map([...files, ["index.js", Buffer.from(parts.join(JSON.stringify(instructions)))]]) };
 }
 function complete(main: WorkerConfig, script: string, release: string): WorkerConfig {
   const { bindings } = main["durable_objects"] as { bindings: object[] };
@@ -108,12 +117,12 @@ export async function apply(at: string, root: string, connect: (directory: Direc
   const directory = readDirectory(at), { settings, skills } = directory, { name } = settings, cloud = connect(directory);
   const configs = workers(root, directory), bucket = `${name}-skills`;
 
-  // The instructions are compared apart, so the program is built without them here.
-  const [live, built, builtScript] = await Promise.all([cloud.live(name), cloud.build({ ...configs.main, define: { SKYMOTE_INSTRUCTIONS: '""' } }), cloud.build(configs.script)]);
+  // Built once: what is shown here is what is deployed below.
+  const [live, built, builtScript] = await Promise.all([cloud.live(name), cloud.build(configs.main, directory.agent === undefined ? [] : [path.dirname(directory.agent)]), cloud.build(configs.script)]);
   if (live) checkMigrations(configs.main, live);
   // The configuration belongs to the program: other limits are another version. What a directory sets is compared by itself.
-  const versionOf = ({ main: _, name: _n, vars: _v, define: _d, ...config }: WorkerConfig, code: string) => sha256(canonical({ code, config }));
-  const program = versionOf(configs.main, built), programScript = versionOf(configs.script, builtScript);
+  const versionOf = ({ main: _, name: _n, vars: _v, define: _d, alias: _a, ...config }: WorkerConfig, code: string) => sha256(canonical({ code, config }));
+  const program = versionOf(configs.main, built.digest), programScript = versionOf(configs.script, builtScript.digest);
   // A script cannot go on in another version of its Worker, so another version is another Worker.
   const script = `${name}-script-${programScript.slice(0, 8)}`;
   const { cloudflare: _, ...kept } = settings;
@@ -162,10 +171,10 @@ export async function apply(at: string, root: string, connect: (directory: Direc
     await cloud.put(bucket, manifestOf(release), Buffer.from(canonical(manifest)));
   }
   const message = `skymote apply: release ${release}`;
-  if (!await cloud.live(script)) { terminal.say(`Deploying ${script}`); await cloud.deploy({ ...configs.script, name: script }, message); }
+  if (!await cloud.live(script)) { terminal.say(`Deploying ${script}`); await cloud.deploy({ ...configs.script, name: script }, builtScript, message); }
   if ((await cloud.live(name))?.id !== live?.id) throw new Problem("deployed_meanwhile", `Somebody else has deployed ${name} meanwhile. Nothing was switched`, { hint: "Run this again" });
   terminal.say(`Deploying ${name}`);
-  const url = await cloud.deploy(config, message);
+  const url = await cloud.deploy(config, instruct(built, directory.instructions), message);
   if (variable(await cloud.live(name), "RELEASE") !== release) throw new Problem("not_switched", `${name} was deployed, but does not say that it runs release ${release}`);
   const settlesInSeconds = live ? 10 : 45;
   terminal.say(`${name} runs release ${release}. It can take ${settlesInSeconds} seconds until it answers everywhere.`);

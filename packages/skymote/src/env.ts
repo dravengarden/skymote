@@ -34,7 +34,7 @@ export interface Env {
   /** Who else may let users in, see `host.ts`. */
   readonly HOST_TOOLS?: import("./connections/definitions.ts").HostTools;
   readonly HOSTS?: Host[];
-  /** `off`: scripts get no functions for sandboxes. Without it files are only in memory. The bindings of runners are named in `pool-setting.ts`. */
+  /** `off`: scripts get no functions for sandboxes. Without it files are only in memory, which is for tests. The bindings of runners are named in `pool-setting.ts`. */
   readonly SANDBOXES?: "off" | readonly PoolSetting[];
   /** A session ends so many days after its last use. */
   readonly KEEP_DAYS?: number;

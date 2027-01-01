@@ -93,6 +93,17 @@ test("a part follows the runs, and one that cannot be deleted yet keeps the data
   assert.equal(await raw(`session/${id}/part`), "idle"); assert.equal((await raw(`session/${id}/calls`)).length, 2);
   const end = await raw("directory/x/retryNow"); assert.ok(end.rows.every((x: any) => x.id !== id)); assert.deepEqual(await raw(`session/${id}/stored`), { tables: [], alarm: null });
 });
+test("own functions: looked up, called with an id, and JSON comes back", async () => {
+  const id = await start(`RUN\nconst types = await api("shop"); const a = await tools.shop__count({ key: "plain" }); return { types: JSON.stringify(types), a, nothing: await tools.shop__nothing({}), slow: await tools.shop__slow({}).catch((e) => e.message), wrong: await tools.shop__count({}).catch((e) => e.message) }`), said = await answer(id);
+  assert.match(said, /shop__count/); assert.match(said, /op-[0-9a-hjkmnp-tv-z]{10}/); assert.match(said, /1970-01-01T00:00:00.000Z/); assert.match(said, /"?nothing"?: ?null/); assert.match(said, /shop__slow did not answer within/); assert.match(said, /key/);
+});
+for (const [fn, release, runs] of [["count", "r1", 2], ["count", "r2", 1], ["refund", "r1", 1]] as const) test(`own functions: ${fn} is interrupted, and goes on in release ${release}`, async () => {
+  const key = `${fn}-${release}`, id = await start(`RUN\nlet r; try { r = await tools.shop__${fn}({ key: "${key}", ms: 3000 }) } catch (e) { r = "CAUGHT " + e.message }; return { r, after: (await tools.shop__count({ key: "${key}-after" })).times }`);
+  const first = (await until("begun", async () => { const ids = await raw(`session/${id}/shopCalls`, key); return ids.length && ids; }))[0];
+  await raw(`session/${id}/release`, release); await raw(`session/${id}/restart`);
+  const said = await answer(id), ids = await raw(`session/${id}/shopCalls`, key); assert.deepEqual(ids, Array(runs).fill(first), said); assert.match(said, /"?after"?: ?1/);
+  if (runs === 1) assert.match(said, new RegExp(`CAUGHT .*shop__${fn} was interrupted.* ${first}`)); else assert.doesNotMatch(said, /CAUGHT/);
+});
 test("an alarm that arrives after the deletion stores nothing", async () => {
   const id = await start("hi"); await answer(id); await api("DELETE", `/sessions/${id}`); await raw(`session/${id}/lateAlarm`);
   assert.deepEqual(await raw(`session/${id}/stored`), { tables: [], alarm: null });

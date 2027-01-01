@@ -29,6 +29,7 @@ const DESTROY_MS = 30_000;
 
 /** Sandboxes as a part like any other: the session knows nothing about them. */
 export const sandbox = ({ pools = poolsOf }: { pools?: (env: Env) => Record<string, Pool> } = {}) => ({ env, user, store, loadSkill }: PartSession): PartExtension => {
+  if (env.SANDBOXES === "off") return { name: `${SANDBOX_PART}.off` }; // the deployment has no place for them
   const boxes = new Sandboxes({ store, pools: pools(env), principal: user });
   const status = { type: "string", enum: ["available", "unavailable", "unknown"] };
   const tools = [

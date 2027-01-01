@@ -1,6 +1,6 @@
 import { settings as hostTools, type HostTools } from "../connections/definitions.ts";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { bindingsOf, SIZES, type Size } from "../pool-setting.ts";
 import { Problem } from "../problem.ts";
@@ -16,7 +16,7 @@ export interface Settings {
   readonly cloudflare: { readonly profile?: string };
   readonly model: { readonly id: string; readonly price: Price };
   readonly budgets: readonly Budget[];
-  /** Where sandboxes can be, in the order of the file. Without it files are only in memory; with `false` there are no sandboxes at all. */
+  /** Where sandboxes can be, in the order of the file. Without it, or with `false`, there are none. */
   readonly sandboxes?: readonly Place[] | false;
   readonly sessions?: { /** How long a session is kept after its last use. */ readonly keepDays: number };
   readonly hostTools?: HostTools;
@@ -24,7 +24,7 @@ export interface Settings {
 }
 /** The files of the skills by their path below `skills/`. They are read once, so that what is uploaded is what was shown. */
 export type Files = ReadonlyMap<string, { readonly data: Uint8Array; readonly sha256: string }>;
-export interface Directory { readonly settings: Settings; readonly instructions: string; readonly skills: Files }
+export interface Directory { readonly settings: Settings; readonly instructions: string; readonly skills: Files; /** The path of `agent.ts`, if there is one. */ readonly agent?: string }
 
 /** As much as `sandbox_install_skill` takes. */
 const MAX_SKILL_FILES = 100, MAX_SKILL_BYTES = 2 * 1024 * 1024;
@@ -88,7 +88,7 @@ function checkPlaces(value: unknown): Place[] {
     if (typeof downloads !== "boolean") throw new Error(`${where}: \`downloads\` is true or false`);
     return { ...both, container: all["container"] as Size, downloads };
   });
-  if (places.length < 1 || places.length > 8) throw new Error("`sandboxes` has 1 to 8 places. Leave it out for files in memory, or say false for no sandboxes");
+  if (places.length < 1 || places.length > 8) throw new Error("`sandboxes` has 1 to 8 places. Leave it out, or say false, for none");
   // `a` with its token must not be the machine `a-token`.
   const names = places.flatMap((p) => ("vpcService" in p ? Object.values(bindingsOf(p.name)) : []));
   if (new Set(names).size !== names.length) throw new Error("The names of two places in `sandboxes` are too similar");
@@ -162,10 +162,17 @@ function read(root: string): Directory {
   const known = ["skymote.jsonc", "instructions.md", "skills"], settings = path.join(root, "skymote.jsonc");
   if (!existsSync(settings)) throw new Error(`${root} has no skymote.jsonc`);
   // A README and the like do no harm. Something that looks like a setting must not be ignored silently.
-  for (const name of readdirSync(root)) if (!known.includes(name) && !/^(README|AGENTS|CLAUDE)\.md$|^\./.test(name)) throw new Error(`${name} is not part of a Skymote directory`);
+  const agent = path.join(root, "agent.ts"), code = existsSync(agent);
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    const { name } = entry;
+    if (known.includes(name) || /^(README|AGENTS|CLAUDE)\.md$|^\./.test(name)) continue;
+    // Beside `agent.ts` there is what it imports.
+    if (code && (/\.(ts|js|mjs|json)$|^(pnpm-lock\.yaml|yarn\.lock|bun\.lock|LICENSE)$/.test(name) || statSync(path.join(root, name)).isDirectory())) continue;
+    throw new Error(/\.ts$/.test(name) ? `${name} is not used without an agent.ts` : `${name} is not part of a Skymote directory`);
+  }
   let value: unknown;
   try { value = parseJsonc(readFileSync(settings, "utf8")); } catch (error) { throw new Error(`skymote.jsonc is not valid JSON: ${(error as Error).message}`); }
   const instructions = path.join(root, "instructions.md"), said = existsSync(instructions) ? readFileSync(instructions, "utf8").trim() : "";
   if (said.length > MAX_INSTRUCTIONS) throw new Error(`instructions.md has more than ${MAX_INSTRUCTIONS} characters`);
-  return { settings: checkSettings(value), instructions: said, skills: readSkills(path.join(root, "skills")) };
+  return { settings: checkSettings(value), instructions: said, skills: readSkills(path.join(root, "skills")), ...(code ? { agent: realpathSync(agent) } : {}) };
 }

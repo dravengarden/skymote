@@ -22,6 +22,7 @@ A directory describes a deployment, and one command makes it true:
 my-skymote/
 ├── skymote.jsonc             # settings
 ├── instructions.md           # optional, for the agent
+├── agent.ts                  # optional, your own agent, with what it imports beside it
 └── skills/<name>/SKILL.md    # optional, with other files beside it
 ```
 
@@ -31,7 +32,7 @@ my-skymote/
   "cloudflare": { "profile": "me" },        // optional: the profile of Wrangler
   "model": { "id": "@cf/...", "price": { "input": 0.3, "cached": 0.006, "output": 1.2 } },   // dollars per million tokens
   "budgets": [{ "window": "30d", "usd": 10 }],
-  "sandboxes": {                            // optional. Without it files are only in memory; `false`: no sandboxes
+  "sandboxes": {                            // optional. Without it, or with `false`, there are none
     "cloud": { "container": "standard-1", "downloads": true },          // Cloudflare Containers. The first place is the default
     "my-machine": { "vpcService": "...", "audience": "...", "max": 5 }  // a runner behind Cloudflare Tunnel
   },
@@ -57,6 +58,7 @@ skymote apply my-skymote --plan <id> # deploys exactly that plan, or nothing
 - `sandboxes` can have up to 8 places. See [containers](containers.md) and [your own machine](runner.md) for their settings. Every place can have
   `max`, for each session, and `about`, which the model reads.
 - `"sandboxes": false`, or taking a place away, does not remove sandboxes that exist. They end by themselves after 24 hours without use.
+- Until January 2027 a deployment without `sandboxes` had one that kept files in memory. Now it has none, and `apply` shows that as a change.
 - Until December 2026 there was one place, called `sandbox`. To keep its sandboxes, call it `hawk`: that was its fixed name.
 - To go back, apply the older directory. Never deploy `packages/*/wrangler.jsonc` directly: they are incomplete.
 - A new version of the script Worker gets a new name, and the one it replaces is deleted; it stores nothing. Deploy when no session is

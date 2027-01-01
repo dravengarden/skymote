@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"; import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"; import { tmpdir } from "node:os"; import path from "node:path"; import { after, test } from "node:test";
-import { apply, type Options } from "../src/apply/apply.ts"; import type { Cloud, Live, WorkerConfig } from "../src/apply/cloud.ts"; import { canonical, parseJsonc, readDirectory, sha256 } from "../src/apply/directory.ts";
+import { apply, type Options } from "../src/apply/apply.ts"; import type { Cloud, Live, Program, WorkerConfig } from "../src/apply/cloud.ts"; import { canonical, parseJsonc, readDirectory, sha256 } from "../src/apply/directory.ts";
 
 const root = path.resolve(import.meta.dirname, "../../.."), base = mkdtempSync(path.join(process.env["TMPDIR"] ?? tmpdir(), "skymote-apply-test-"));
 after(() => rmSync(base, { recursive: true, force: true }));
@@ -24,8 +24,14 @@ class Fake implements Cloud {
   async createBucket(bucket: string) { this.#change(`create ${bucket}`); this.buckets.set(bucket, new Map()); }
   async get(bucket: string, key: string) { return this.buckets.get(bucket)!.get(key); }
   async put(bucket: string, key: string, data: Uint8Array) { this.#change(`put ${key.replace(/[0-9a-f]{32}/, "R")}`); this.buckets.get(bucket)!.set(key, Buffer.from(data).toString()); }
-  async build(config: WorkerConfig) { return sha256(config.name === "sky" ? this.source + JSON.stringify(config["define"]) : this.script); }
-  async deploy(config: WorkerConfig, _message: string) {
+  built?: WorkerConfig; code = "";
+  async build(config: WorkerConfig): Promise<Program> {
+    const main = config.name === "sky", code = main ? `${this.source} ${(config["define"] as Record<string, string>)["SKYMOTE_INSTRUCTIONS"]}` : this.script;
+    if (main) this.built = config;
+    return { digest: sha256(code), files: new Map([["index.js", Buffer.from(code)]]) };
+  }
+  async deploy(config: WorkerConfig, program: Program, _message: string) {
+    if (config.name === "sky") this.code = Buffer.from(program.files.get("index.js")!).toString();
     this.#change(`deploy ${config.name}`);
     const vars = Object.entries((config["vars"] ?? {}) as object).map(([name, v]) => (typeof v === "string" ? { name, type: "plain_text", text: v } : { name, type: "json", json: v }));
     const objects = (config["durable_objects"] as { bindings: object[] }).bindings.map((b) => ({ ...b, type: "durable_object_namespace", namespace_id: "x" })) as unknown as Live["bindings"];
@@ -89,13 +95,16 @@ test("the changes are shown against what is deployed", async () => {
   assert.match(said, /Access stays as it is/); for (const line of [/~ BUDGETS: .*"usd":5.*\n\s+→ .*"usd":6/, /~ skills\/a\/SKILL.md/, /- skills\/b\/SKILL.md/, /~ instructions.md/]) assert.match(said, line);
   assert.doesNotMatch(said, /MODEL|PRICE|SCRIPT|compatibility|the program|→ skills/);
 });
-test("sessions can be kept shorter, and sandboxes switched off; a deployment that says neither stays as it is", async () => {
-  const cloud = await created(), { changes } = await run(directory({}, { sandboxes: false, sessions: { keepDays: 1 } }), cloud);
-  assert.deepEqual(changes, [{ what: "KEEP_DAYS", access: false, to: 1 }, { what: "SANDBOXES", access: false, to: "off" }]);
-  assert.deepEqual((await run(directory(), cloud)).changes, [{ what: "KEEP_DAYS", access: false, from: 1 }, { what: "SANDBOXES", access: false, from: "off" }]);
+test("sessions can be kept shorter, and there are no sandboxes unless a place is given", async () => {
+  const cloud = await created(), sky = cloud.workers.get("sky")!, text = (name: string) => sky.live.bindings.find((b) => b.name === name)?.["text"]; assert.equal(text("SANDBOXES"), "off");
+  assert.deepEqual((await run(directory({}, { sandboxes: false, sessions: { keepDays: 1 } }), cloud)).changes, [{ what: "KEEP_DAYS", access: false, to: 1 }]);
+  assert.deepEqual((await run(directory(), cloud)).changes, [{ what: "KEEP_DAYS", access: false, from: 1 }]);
+  // One from before, which kept files in memory.
+  const now = cloud.workers.get("sky")!; now.live = { ...now.live, bindings: now.live.bindings.filter((b) => b.name !== "SANDBOXES") };
+  assert.deepEqual((await run(directory(), cloud)).changes, [{ what: "SANDBOXES", access: false, to: "off" }]);
 });
 test("several places for sandboxes: the first one stays the default, and only containers need containers", async () => {
-  const cloud = new Fake(), deploy = cloud.deploy.bind(cloud); let config: WorkerConfig | undefined; cloud.deploy = async (c, m) => { if (c.name === "sky") config = c; return deploy(c, m); };
+  const cloud = new Fake(), deploy = cloud.deploy.bind(cloud); let config: WorkerConfig | undefined; cloud.deploy = async (c, p, m) => { if (c.name === "sky") config = c; return deploy(c, p, m); };
   await run(directory({}, { sandboxes: { zed: VPC } }), cloud, all); assert.equal(config!["containers"], undefined);
   const at = directory({}, { sandboxes: { zed: { ...VPC, max: 2 }, cloud: { container: "basic", downloads: true, about: "Small." } } }); await run(at, cloud);
   assert.deepEqual((config!["vars"] as any).SANDBOXES, [{ name: "zed", max: 2, runner: true }, { name: "cloud", about: "Small.", container: "basic", downloads: true }]);
@@ -168,4 +177,10 @@ test("hostTools is checked, recorded and any difference changes access", async (
     const shown = await run(directory({}, change), cloud, { dryRun: true });
     assert.ok(shown.changes.some(c => c.access && c.what === "HOST_TOOLS"));
   }
+});
+test("agent.ts: what it imports may stand beside it, and the program gets it and the instructions", async () => {
+  assert.throws(() => readDirectory(directory({ "shop.ts": "" })), /not used without an agent.ts/); assert.throws(() => readDirectory(directory({ "agent.ts": "", "notes.jsonc": "{}" })), /notes.jsonc is not part/);
+  const text = 'Say "$&" and \\n', at = directory({ "agent.ts": "", "shop.ts": "", "package.json": "{}", "node_modules/x/index.js": "", "lib/a.ts": "", "instructions.md": text }), cloud = await created(at);
+  assert.equal((cloud.built!["alias"] as Record<string, string>)["skymote/agent"], readDirectory(at).agent); assert.equal(cloud.code, `one ${JSON.stringify(text)}`);
+  const plain = await created(); assert.equal(plain.built!["alias"], undefined); assert.equal(plain.code, 'one ""');
 });

@@ -75,8 +75,22 @@ Everything here is optional. Leave it out, and you get the defaults.
 | Instructions | `instructions.md`, added to the built-in prompt |
 | Skills | `skills/<name>/SKILL.md`, for the things you want done your way |
 | Model | Any model on Workers AI that can call tools |
-| Sandboxes | On Cloudflare, on your servers, both, or none at all with `"sandboxes": false` |
-| Your own functions | Not yet, except read-only ones from a [host](docs/hosts.md#read-only-tools-from-a-host). [The proposal](docs/custom-agents.md): define the agent in code, with any functions, prompt and Pi extensions |
+| Sandboxes | On Cloudflare, on your servers, both, or none at all |
+| Your own agent | `agent.ts`: functions of your own for its scripts, another role, other limits |
+
+```ts
+// my-skymote/agent.ts
+import { defineAgent, fn, functions } from "skymote";
+
+const dice = functions("dice", "Roll dice.", {
+  roll: fn({ description: "One die, 1 to 6.", run: () => 1 + Math.floor(Math.random() * 6) }),
+});
+
+export default defineAgent({ prompt: "You are the referee of a board game.", parts: [dice] });   // add sandbox() to keep the sandboxes
+```
+
+[Your own agent](docs/custom-agents.md) has the details, and [`examples/weather`](examples/weather/agent.ts) is a whole one. Keys and databases for
+your functions are planned, and so are models outside Workers AI.
 
 Without sandboxes the agent still runs scripts, so it can calculate and work on text you give it. It has no shell and no files then.
 
@@ -94,7 +108,7 @@ You need [Nix](https://nixos.org/download/) or [Node 24](docs/deploy.md#the-comm
        "price": { "input": 0.3, "cached": 0.006, "output": 1.2 }   // dollars per million tokens; check the current price
      },
      "budgets": [{ "window": "7d", "usd": 5 }],
-     "sandboxes": { "cloud": { "container": "standard-1", "downloads": true } },   // or false for none. Cloudflare bills these apart from the budget
+     "sandboxes": { "cloud": { "container": "standard-1", "downloads": true } },   // optional. Cloudflare bills these apart from the budget
      "access": { "users": [{ "name": "me" }] }
    }
    ```
@@ -157,7 +171,7 @@ Then [give that computer a token](docs/command.md#machines).
 | [The command](docs/command.md) | JSON output, exit codes, machines and tokens |
 | [Hosts](docs/hosts.md) | Let a service offer Skymote to its users |
 | [Downloads](docs/downloads.md) | What the npm and GitHub gateway allows, and what remains risky |
-| [Custom agents](docs/custom-agents.md) | A proposal, not built yet: your own functions, prompt and extensions |
+| [Your own agent](docs/custom-agents.md) | `agent.ts`: functions, role, limits, parts |
 | [Design](docs/design.md) | Why it is built like this, quotas, threat model |
 | Test results | [Stage 0](docs/stage-0.md), [stage 1](docs/stage-1.md), [stage 2](docs/stage-2.md) |
 

@@ -13,8 +13,8 @@ This page has the reasons and the measurements. For how the parts fit together, 
 1. **One loop.** Pi Durable, through `PiHarness` from the Cloudflare Agents SDK. No agent adapters.
 2. **One tool.** The model sees only `codemode`. It writes JavaScript, and everything else is a function
    that the script calls.
-3. **Many sandboxes, or none.** `SandboxProvider` is the only extension point we design ourselves. The
-   [proposal for custom agents](custom-agents.md) changes this: sandboxes become one set of functions among the user's own.
+3. **Many sandboxes, or none.** `SandboxProvider` is how a place for them is added. Sandboxes
+   are one part of the agent among the user's own, see [your own agent](custom-agents.md).
 4. **Reuse before building.** Durability, replay, waiting for a person, transcripts, compaction and type
    declarations come from Pi. We write only what is missing.
 

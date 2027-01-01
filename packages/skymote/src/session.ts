@@ -1,3 +1,5 @@
+import agent from "skymote/agent";
+import type { Agent } from "./agent.ts";
 import { Calls } from "./connections/calls.ts";
 import type { Offer, Server } from "./connections/definitions.ts";
 import { extension } from "./connections/extension.ts";
@@ -20,7 +22,7 @@ import { budgetMeta, checkPrice, type Figures, type Refused } from "./budget.ts"
 import type { Env } from "./env.ts";
 import { entriesOf, type End, type Entry } from "./events.ts";
 import { metered, mostOf } from "./meter.ts";
-import { partsFor, tell, type Part, type PartExtension } from "./part.ts";
+import { checkParts, partsFor, tell, type Part, type PartExtension } from "./part.ts";
 import { INSTRUCTIONS, roleOf, skillsSection } from "./prompt.ts";
 import { limitScript } from "./script-options.ts";
 import { DIRECTORY_LIMITS, keepMs } from "./sessions.ts";
@@ -58,7 +60,9 @@ class SessionJobs extends LifecycleCapability {
 /** One conversation, in an object named `<user>/<session id>`. Pi runs the loop; this class sets it up and limits it. */
 export class Session extends DurableObject<Env> {
   /** A getter, because the harness below reads it while the object is constructed. */
-  protected get limits() { return SESSION_LIMITS; }
+  protected get limits() { return { ...SESSION_LIMITS, ...this.agent.limits }; }
+  /** `agent.ts` of the deployment. */
+  protected get agent(): Agent { return agent; }
   #ai?: ReturnType<typeof createAI>;
   #made?: PartExtension[];
   #codemode?: ToolRegistration;
@@ -121,7 +125,7 @@ export class Session extends DurableObject<Env> {
   protected provider(): Provider { return this.#workersAI().provider; }
   protected skillSources(): SkillSource[] { return [r2(this.env.SKILLS, this.env.RELEASE === undefined ? {} : { prefix: `releases/${this.env.RELEASE}/skills/` })]; }
   /** What the agent can do, apart from running scripts. */
-  protected parts(): readonly Part[] { return this.env.SANDBOXES === "off" ? [] : [sandbox()]; }
+  protected parts(): readonly Part[] { return this.agent.parts ?? [sandbox()]; }
   get #parts() {
     return (this.#made ??= partsFor(this.parts(), { env: this.env, user: this.#user(), store: this.ctx.storage, loadSkill: (name, signal) => this.#skillFiles(name, signal) }));
   }
@@ -496,14 +500,19 @@ export class Session extends DurableObject<Env> {
     const tool = codemode.tools![0]!;
     registry.install({
       name: "skymote",
-      sections: [{ key: "role", tag: false, render: () => roleOf(this.#parts.some((part) => part.name === SANDBOX_PART)) }, ...(INSTRUCTIONS ? [{ key: "deployment", render: () => INSTRUCTIONS }] : [])],
+      sections: [{ key: "role", tag: false, render: () => roleOf(this.#parts.some((part) => part.name === SANDBOX_PART), this.agent.prompt) }, ...(INSTRUCTIONS ? [{ key: "deployment", render: () => INSTRUCTIONS }] : [])],
+    });
+    checkParts(this.#parts, Object.keys(this.env.HOST_TOOLS ?? {}));
+    for (const part of this.#parts) registry.install(part);
+    registry.install(codemode);
+    // After the parts, so that the limits have the last word.
+    registry.install({
+      name: "skymote.limits",
       hooks: [hook(ToolTask, {
         beforeTool: (call) => call.name === tool.name && !call.parent
           ? { arguments: { ...call.arguments, code: limitScript(String(call.arguments["code"]), { timeoutMs: this.limits.scriptMs, outputTokens: this.limits.scriptOutputTokens }) } } : undefined,
       })],
     });
-    for (const part of this.#parts) registry.install(part);
-    registry.install(codemode);
     await this.#installSkills(registry);
     this.#installed = registry;
     this.#install(this.ctx.storage.kv.get<Server[]>("active") ?? []);

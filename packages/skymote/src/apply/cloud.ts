@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { Problem } from "../problem.ts";
@@ -13,6 +13,8 @@ export interface Live {
   readonly bindings: readonly ({ readonly name: string; readonly type: string } & Record<string, unknown>)[];
   readonly runtime: Readonly<Record<string, unknown>>;
 }
+/** A bundled Worker: the files to upload, of which `index.js` is the entry, and their digest. */
+export interface Program { readonly digest: string; readonly files: ReadonlyMap<string, Uint8Array> }
 /** What `apply` needs from Cloudflare. "Not there" is an answer; everything else that goes wrong throws. */
 export interface Cloud {
   live(worker: string): Promise<Live | undefined>;
@@ -20,10 +22,10 @@ export interface Cloud {
   createBucket(bucket: string): Promise<void>;
   get(bucket: string, key: string): Promise<string | undefined>;
   put(bucket: string, key: string, data: Uint8Array): Promise<void>;
-  /** The digest of what would be uploaded. */
-  build(config: WorkerConfig): Promise<string>;
-  /** Returns the address, if it has one. */
-  deploy(config: WorkerConfig, message: string): Promise<string | undefined>;
+  /** Bundle a Worker. `sources` are directories its code comes from, besides Skymote. */
+  build(config: WorkerConfig, sources?: readonly string[]): Promise<Program>;
+  /** Upload exactly this program. Returns the address, if it has one. */
+  deploy(config: WorkerConfig, program: Program, message: string): Promise<string | undefined>;
   /** Delete a Worker with everything it has stored. */
   remove(worker: string): Promise<void>;
 }
@@ -33,6 +35,9 @@ export interface Secrets {
   putSecret(worker: string, name: string, value: string): Promise<void>;
   removeSecret(worker: string, name: string): Promise<void>;
 }
+
+/** The kinds of files that Wrangler puts beside the code. */
+const RULES = [{ type: "CompiledWasm", globs: ["**/*.wasm"] }, { type: "Text", globs: ["**/*.txt", "**/*.html", "**/*.sql"] }, { type: "Data", globs: ["**/*.bin"] }];
 
 class Failed extends Problem {
   readonly output: string;
@@ -64,20 +69,28 @@ export class Wrangler implements Cloud, Secrets {
     await this.#within(async (directory) => { const file = path.join(directory, "data"); writeFileSync(file, data); await this.#run(["r2", "object", "put", `${bucket}/${key}`, "--file", file, "--remote"]); });
   }
 
-  build(config: WorkerConfig) {
+  build(config: WorkerConfig, sources: readonly string[] = []) {
     return this.#with(config, async (file, directory) => {
-      const out = path.join(directory, "out");
+      const out = path.join(directory, "out"), from = realpathSync(directory);
       await this.#run(["deploy", "--dry-run", "--outdir", out, "-c", file]);
       // Maps and the README contain paths and times. In the code only the way from the configuration to the source depends
       // on the place; without it the same source has the same digest everywhere.
-      const way = `${path.relative(realpathSync(directory), realpathSync(this.#root))}/`;
-      const parts = readdirSync(out).filter((name) => !/\.map$|^README\.md$/.test(name)).sort();
-      const read = (name: string) => { const data = readFileSync(path.join(out, name)); return name.endsWith(".js") ? data.toString("utf8").replaceAll(way, "") : data; };
-      return sha256(canonical(parts.map((name) => [name, sha256(read(name))])));
+      const ways = [...sources, this.#root].map((source) => `${path.relative(from, realpathSync(source))}/`).sort((a, b) => b.length - a.length);
+      const names = readdirSync(out).filter((name) => !/\.map$|^README\.md$/.test(name)).sort();
+      const files = new Map(names.map((name): [string, Uint8Array] => {
+        const data = readFileSync(path.join(out, name));
+        return [name, name.endsWith(".js") ? Buffer.from(ways.reduce((text, way) => text.replaceAll(way, ""), data.toString("utf8"))) : data];
+      }));
+      if (!files.has("index.js")) throw new Error(`Wrangler built ${names.join(", ") || "nothing"}, and no index.js`);
+      return { digest: sha256(canonical([...files].map(([name, data]) => [name, sha256(data)]))), files };
     });
   }
-  deploy(config: WorkerConfig, message: string) {
-    return this.#with(config, async (file) => (await this.#run(["deploy", "-c", file, "--message", message])).match(/https:\/\/[\w.-]+\.workers\.dev/)?.[0]);
+  deploy({ alias: _a, define: _d, ...config }: WorkerConfig, { files }: Program, message: string) {
+    return this.#with({ ...config, main: "program/index.js", no_bundle: true, find_additional_modules: true, base_dir: "program", rules: RULES } as WorkerConfig, async (file, directory) => {
+      mkdirSync(path.join(directory, "program"));
+      for (const [name, data] of files) writeFileSync(path.join(directory, "program", name), data);
+      return (await this.#run(["deploy", "-c", file, "--message", message])).match(/https:\/\/[\w.-]+\.workers\.dev/)?.[0];
+    });
   }
   async remove(worker: string) { await this.#run(["delete", "--name", worker, "--force"]); }
   async putSecret(worker: string, name: string, value: string) { await this.#run(["secret", "put", name, "--name", worker], value); }

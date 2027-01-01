@@ -10,7 +10,8 @@ import { Directory as RealDirectory } from "../../src/directory.ts";
 import { Treasury as RealTreasury } from "../../src/treasury.ts";
 import type { Env } from "../../src/env.ts";
 import { Session as RealSession, SESSION_LIMITS } from "../../src/session.ts";
-import type { Part } from "../../src/part.ts";
+import { fn, functions, type Call } from "../../src/functions.ts";
+import type { Part, PartExtension, PartSession } from "../../src/part.ts";
 import { sandbox } from "../../src/tools.ts";
 import worker from "../../src/index.ts";
 export { Box } from "../../src/index.ts";
@@ -26,6 +27,13 @@ const machine: SandboxProvider = { ...boxes,
     return boxes.run(ref, crypto.randomUUID(), { ...command, command: seconds ? rest ?? "" : command.command }, signal);
   },
   async stop(ref, op) { stopped.add(`${ref} ${op}`); } };
+
+const shopCalls = new Map<string, string[]>();
+async function work(key: string, ms: number, { id, signal }: Call) {
+  const ids = [...shopCalls.get(key) ?? [], id]; shopCalls.set(key, ids);
+  for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 50))) signal.throwIfAborted();
+  return { id, times: ids.length, at: new Date(0) };
+}
 
 export class Session extends RealSession {
   protected override get limits() { return { ...SESSION_LIMITS, turns: 5, ...(this.ctx.id.name!.includes("~silent/") ? { signMs: 1500 } : {}) }; }
@@ -58,10 +66,21 @@ export class Session extends RealSession {
       return machine.destroy(ref, signal);
     } };
     const boxes = super.parts().length && !name.includes("~noSandbox/") ? [sandbox({ pools: () => ({ memory: { provider, about: "test", max: 3 } satisfies Pool }) })] : [];
-    return [...boxes, ({ store }) => ({ name: "test.part", onRun: () => store.kv.put("part", "ran"), onIdle: () => store.kv.put("part", "idle"), onDelete: async () => {
+    // Each start of a function is counted, also over a restart of the object.
+    const shop = functions("shop", "Orders of a shop.", {
+      count: fn({ description: "Count, and take a moment.", input: { type: "object", properties: { key: { type: "string" }, ms: { type: "number" } }, required: ["key"] }, replay: "safe",
+        run: ({ key, ms = 0 }, call) => work(key, ms, call) }),
+      refund: fn({ description: "Cannot be repeated.", input: { type: "object", properties: { key: { type: "string" }, ms: { type: "number" } }, required: ["key"] }, run: ({ key, ms = 0 }, call) => work(key, ms, call) }),
+      nothing: fn({ description: "Returns nothing.", run: () => undefined }),
+      slow: fn({ description: "Never ends.", timeoutMs: 300, run: () => new Promise(() => {}) }),
+    });
+    const inRelease: Part = (session) => (shop as (s: PartSession) => PartExtension)({ ...session, env: { ...session.env, RELEASE: session.store.kv.get<string>("testRelease") ?? "r1" } });
+    return [...boxes, inRelease, ({ store }) => ({ name: "test.part", onRun: () => store.kv.put("part", "ran"), onIdle: () => store.kv.put("part", "idle"), onDelete: async () => {
       if (this.#fail === "part") { this.#fail = ""; throw new Error("this part is not ready to go"); }
     } })];
   }
+  release(name: string) { this.ctx.storage.kv.put("testRelease", name); }
+  shopCalls(key: string) { return shopCalls.get(key) ?? []; }
   part() { return this.ctx.storage.kv.get("part") ?? null; }
   readonly #boot = crypto.randomUUID();
   boot() { return this.#boot; }
